@@ -1,0 +1,10 @@
+package com.krikbuzzlive.dto;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
+public record ChatRequest(
+    @NotBlank(message = "Message cannot be empty")
+    @Size(max = 500, message = "Message must be at most 500 characters")
+    String message
+) {}

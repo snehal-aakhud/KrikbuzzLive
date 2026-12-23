@@ -1,0 +1,56 @@
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: krikbuzzlive-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/krikbuzzlive}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+
+app:
+  jwt:
+    secret: ${JWT_SECRET:}
+    expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+  admin:
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
+    name: ${ADMIN_NAME:Match Admin}
+  groq:
+    api-key: ${GROQ_API_KEY:}
+    model: ${GROQ_MODEL:llama-3.1-8b-instant}
+    base-url: ${GROQ_BASE_URL:https://api.groq.com/openai/v1}
+    timeout-ms: ${GROQ_TIMEOUT_MS:8000}
+  simulator:
+    enabled: ${SIMULATOR_ENABLED:true}
+    interval-ms: ${SIMULATOR_INTERVAL_MS:3000}
+    default-match-id: demo
+    overs-limit: 20
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+  chat:
+    max-messages-per-window: 5
+    window-seconds: 10
+    moderation-fail-closed: ${MODERATION_FAIL_CLOSED:false}
+
+logging:
+  level:
+    com.krikbuzzlive: INFO
+    org.springframework.web.socket: INFO
