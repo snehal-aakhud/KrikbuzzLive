@@ -21,9 +21,16 @@ app:
     name: Test Admin
   groq:
     api-key: ""
-    model: llama-3.1-8b-instant
+    model: openai/gpt-oss-20b
     base-url: https://api.groq.com/openai/v1
     timeout-ms: 2000
+    max-requests-per-minute: 10
+    reserved-interactive-slots: 2
+    commentary-min-interval-ms: 15000
+    max-retries: 2
+    base-backoff-ms: 100
+    max-backoff-ms: 1000
+    max-cooldown-ms: 60000
   simulator:
     enabled: false
     interval-ms: 3000

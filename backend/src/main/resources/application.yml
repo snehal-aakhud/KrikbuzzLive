@@ -35,9 +35,16 @@ app:
     name: ${ADMIN_NAME:Match Admin}
   groq:
     api-key: ${GROQ_API_KEY:}
-    model: ${GROQ_MODEL:llama-3.1-8b-instant}
+    model: ${GROQ_MODEL:openai/gpt-oss-20b}
     base-url: ${GROQ_BASE_URL:https://api.groq.com/openai/v1}
     timeout-ms: ${GROQ_TIMEOUT_MS:8000}
+    max-requests-per-minute: ${GROQ_MAX_RPM:10}
+    reserved-interactive-slots: ${GROQ_RESERVED_INTERACTIVE_SLOTS:2}
+    commentary-min-interval-ms: ${GROQ_COMMENTARY_MIN_INTERVAL_MS:15000}
+    max-retries: ${GROQ_MAX_RETRIES:2}
+    base-backoff-ms: ${GROQ_BASE_BACKOFF_MS:1000}
+    max-backoff-ms: ${GROQ_MAX_BACKOFF_MS:10000}
+    max-cooldown-ms: ${GROQ_MAX_COOLDOWN_MS:60000}
   simulator:
     enabled: ${SIMULATOR_ENABLED:true}
     interval-ms: ${SIMULATOR_INTERVAL_MS:3000}

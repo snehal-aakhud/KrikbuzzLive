@@ -1,10 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, extractErrorMessage, WS_BASE_URL } from '../lib/api';
 
+const MAX_DISPLAYED_BALLS = 150;
+const INITIAL_REPLAY_WINDOW = 30;
+
+function mergeBallsDescending(existing, incoming) {
+  const bySeq = new Map();
+  for (const b of existing) {
+    if (b && Number.isInteger(b.seq)) bySeq.set(b.seq, b);
+  }
+  for (const b of incoming) {
+    if (b && Number.isInteger(b.seq)) bySeq.set(b.seq, b);
+  }
+  return Array.from(bySeq.values())
+    .sort((a, b) => b.seq - a.seq)
+    .slice(0, MAX_DISPLAYED_BALLS);
+}
+
 /**
- * Connects REST hydration with a reconnecting WebSocket stream:
- * /ws?matchId=<id>&since=<lastSeq>
- * Deduplicates strictly by ascending integer seq. Never fakes score updates.
+ * Hydrates bounded recent state from GET /api/matches/{id} (avoiding unbounded
+ * /balls?since=0 downloads on every page load), then connects WebSocket at
+ * /ws?matchId=<id>&since=<latestSeq> for gap-free, deduplicated, ordered replay
+ * and live streaming. Never fakes score updates.
  */
 export function useMatchStream(matchId) {
   const [matchDetail, setMatchDetail] = useState(null);
@@ -22,6 +39,7 @@ export function useMatchStream(matchId) {
   const seenSeqsRef = useRef(new Set());
   const wsRef = useRef(null);
   const reconnectTimerRef = useRef(null);
+  const connectWsRef = useRef(null);
   const mountedRef = useRef(true);
 
   const refreshDetail = useCallback(async () => {
@@ -50,9 +68,8 @@ export function useMatchStream(matchId) {
     lastSeqRef.current = 0;
 
     try {
-      const [detailRes, ballsRes, lbRes, chatRes, healthRes] = await Promise.all([
+      const [detailRes, lbRes, chatRes, healthRes] = await Promise.all([
         api.get(`/api/matches/${matchId}`),
-        api.get(`/api/matches/${matchId}/balls?since=0`),
         api.get(`/api/matches/${matchId}/leaderboard`),
         api.get(`/api/matches/${matchId}/chat?limit=50`),
         api.get('/api/health').catch(() => ({ data: { aiConfigured: false } })),
@@ -60,20 +77,35 @@ export function useMatchStream(matchId) {
 
       if (!mountedRef.current) return;
 
-      setMatchDetail(detailRes.data);
-      const initialBalls = ballsRes.data.balls || [];
+      const detail = detailRes.data;
+      setMatchDetail(detail);
+
+      // Hydrate strictly from the bounded recentBalls window included in match detail.
+      const initialBalls = mergeBallsDescending([], detail?.recentBalls || []);
+      let maxSeq = 0;
       for (const b of initialBalls) {
         seenSeqsRef.current.add(b.seq);
-        if (b.seq > lastSeqRef.current) lastSeqRef.current = b.seq;
+        if (b.seq > maxSeq) maxSeq = b.seq;
       }
-      // Show newest first in commentary feed (cap memory to latest 150)
-      setBalls([...initialBalls].reverse().slice(0, 150));
+
+      if (initialBalls.length > 0) {
+        lastSeqRef.current = maxSeq;
+      } else {
+        // Fallback if recentBalls is empty while match already has history: keep WS replay bounded.
+        const reportedLastSeq = detail?.match?.lastSeq || 0;
+        lastSeqRef.current =
+          reportedLastSeq > 0 ? Math.max(0, reportedLastSeq - INITIAL_REPLAY_WINDOW) : 0;
+      }
+
+      setBalls(initialBalls);
       setLeaderboard(lbRes.data || []);
       setChatMessages(chatRes.data || []);
       setAiConfigured(Boolean(healthRes.data?.aiConfigured));
+      return true;
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) return false;
       setError(extractErrorMessage(err, 'Unable to load match data from backend.'));
+      return false;
     } finally {
       if (mountedRef.current) setLoading(false);
     }
@@ -110,12 +142,12 @@ export function useMatchStream(matchId) {
 
           if (msg.type === 'ball' && msg.ball) {
             const ball = msg.ball;
-            if (seenSeqsRef.current.has(ball.seq)) return;
+            if (!Number.isInteger(ball.seq) || seenSeqsRef.current.has(ball.seq)) return;
             seenSeqsRef.current.add(ball.seq);
             if (ball.seq > lastSeqRef.current) {
               lastSeqRef.current = ball.seq;
             }
-            setBalls((prev) => [ball, ...prev].slice(0, 150));
+            setBalls((prev) => mergeBallsDescending(prev, [ball]));
             setLastBallFlash(Date.now());
 
             if (msg.match) {
@@ -169,8 +201,10 @@ export function useMatchStream(matchId) {
       };
     };
 
-    hydrate().then(() => {
-      if (mountedRef.current) connectWs();
+    connectWsRef.current = connectWs;
+
+    hydrate().then((ok) => {
+      if (mountedRef.current && ok) connectWs();
     });
 
     const pingInterval = setInterval(() => {
@@ -181,6 +215,7 @@ export function useMatchStream(matchId) {
 
     return () => {
       mountedRef.current = false;
+      connectWsRef.current = null;
       clearInterval(pingInterval);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (wsRef.current) {
@@ -189,6 +224,13 @@ export function useMatchStream(matchId) {
       }
     };
   }, [matchId, hydrate, refreshDetail, refreshLeaderboard]);
+
+  const retry = useCallback(async () => {
+    const ok = await hydrate();
+    if (mountedRef.current && ok) {
+      connectWsRef.current?.();
+    }
+  }, [hydrate]);
 
   const appendChatMessage = useCallback((msg) => {
     setChatMessages((prev) => {
@@ -211,7 +253,7 @@ export function useMatchStream(matchId) {
     aiConfigured,
     refreshDetail,
     refreshLeaderboard,
-    retry: hydrate,
+    retry,
     appendChatMessage,
   };
 }

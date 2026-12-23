@@ -50,9 +50,16 @@ public class AppProperties {
 
     public static class Groq {
         private String apiKey = "";
-        private String model = "llama-3.1-8b-instant";
+        private String model = "openai/gpt-oss-20b";
         private String baseUrl = "https://api.groq.com/openai/v1";
         private int timeoutMs = 8000;
+        private int maxRequestsPerMinute = 10;
+        private int reservedInteractiveSlots = 2;
+        private long commentaryMinIntervalMs = 15000L;
+        private int maxRetries = 2;
+        private long baseBackoffMs = 1000L;
+        private long maxBackoffMs = 10000L;
+        private long maxCooldownMs = 60000L;
 
         public String getApiKey() { return apiKey; }
         public void setApiKey(String apiKey) { this.apiKey = apiKey; }
@@ -62,6 +69,20 @@ public class AppProperties {
         public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
         public int getTimeoutMs() { return timeoutMs; }
         public void setTimeoutMs(int timeoutMs) { this.timeoutMs = timeoutMs; }
+        public int getMaxRequestsPerMinute() { return maxRequestsPerMinute; }
+        public void setMaxRequestsPerMinute(int maxRequestsPerMinute) { this.maxRequestsPerMinute = maxRequestsPerMinute; }
+        public int getReservedInteractiveSlots() { return reservedInteractiveSlots; }
+        public void setReservedInteractiveSlots(int reservedInteractiveSlots) { this.reservedInteractiveSlots = reservedInteractiveSlots; }
+        public long getCommentaryMinIntervalMs() { return commentaryMinIntervalMs; }
+        public void setCommentaryMinIntervalMs(long commentaryMinIntervalMs) { this.commentaryMinIntervalMs = commentaryMinIntervalMs; }
+        public int getMaxRetries() { return maxRetries; }
+        public void setMaxRetries(int maxRetries) { this.maxRetries = maxRetries; }
+        public long getBaseBackoffMs() { return baseBackoffMs; }
+        public void setBaseBackoffMs(long baseBackoffMs) { this.baseBackoffMs = baseBackoffMs; }
+        public long getMaxBackoffMs() { return maxBackoffMs; }
+        public void setMaxBackoffMs(long maxBackoffMs) { this.maxBackoffMs = maxBackoffMs; }
+        public long getMaxCooldownMs() { return maxCooldownMs; }
+        public void setMaxCooldownMs(long maxCooldownMs) { this.maxCooldownMs = maxCooldownMs; }
         public boolean isConfigured() { return apiKey != null && !apiKey.isBlank(); }
     }
 

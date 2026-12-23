@@ -1,11 +1,28 @@
 import axios from 'axios';
 
-const configuredBase = import.meta.env.VITE_API_BASE_URL;
-export const API_BASE_URL = configuredBase ? configuredBase.replace(/\/+$/, '') : '';
+function normalizeApiBaseUrl(raw) {
+  if (!raw) return '';
+  return raw.trim().replace(/\/+$/, '');
+}
 
-export const WS_BASE_URL = import.meta.env.VITE_WS_BASE_URL
-  ? import.meta.env.VITE_WS_BASE_URL.replace(/\/+$/, '')
-  : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}`;
+function normalizeWsBaseUrl(rawWs, rawApi) {
+  const ws = rawWs ? rawWs.trim().replace(/\/+$/, '') : '';
+  if (ws) {
+    return ws.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  }
+  const apiBase = normalizeApiBaseUrl(rawApi);
+  if (apiBase) {
+    return apiBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  }
+  return `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}`;
+}
+
+export const API_BASE_URL = normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL);
+
+export const WS_BASE_URL = normalizeWsBaseUrl(
+  import.meta.env.VITE_WS_BASE_URL,
+  import.meta.env.VITE_API_BASE_URL
+);
 
 const TOKEN_KEY = 'krikbuzz_jwt_token';
 const USER_KEY = 'krikbuzz_user';

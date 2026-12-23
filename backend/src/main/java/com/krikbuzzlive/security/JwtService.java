@@ -7,12 +7,13 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Date;
@@ -20,28 +21,38 @@ import java.util.Date;
 @Service
 public class JwtService {
 
+    public static final int MIN_SECRET_BYTES = 32;
+
     private static final Logger log = LoggerFactory.getLogger(JwtService.class);
 
     private final SecretKey signingKey;
     private final long expirationMs;
 
-    public JwtService(AppProperties properties) {
+    @Autowired
+    public JwtService(AppProperties properties, Environment environment) {
         String configuredSecret = properties.getJwt().getSecret();
         this.expirationMs = properties.getJwt().getExpirationMs();
 
+        boolean isTestProfile = environment != null && environment.acceptsProfiles(Profiles.of("test"));
         byte[] keyBytes;
+
         if (configuredSecret == null || configuredSecret.isBlank()) {
-            log.warn("JWT_SECRET environment variable is not set. Generating ephemeral CSPRNG key for this runtime (tokens invalidate on restart).");
-            keyBytes = new byte[32];
+            if (!isTestProfile) {
+                throw new IllegalStateException(
+                    "JWT_SECRET environment variable must be configured and non-blank outside the 'test' profile."
+                );
+            }
+            log.info("Test profile active with no JWT_SECRET configured; generating CSPRNG key for tests only.");
+            keyBytes = new byte[MIN_SECRET_BYTES];
             new SecureRandom().nextBytes(keyBytes);
         } else {
             byte[] raw = configuredSecret.getBytes(StandardCharsets.UTF_8);
-            if (raw.length < 32) {
-                log.warn("JWT_SECRET is shorter than 32 bytes; deriving a 256-bit key with SHA-256. Use a 32+ char secret in production.");
-                keyBytes = sha256(raw);
-            } else {
-                keyBytes = raw;
+            if (raw.length < MIN_SECRET_BYTES) {
+                throw new IllegalStateException(
+                    "JWT_SECRET must be at least " + MIN_SECRET_BYTES + " bytes (256 bits) for HS256 signing."
+                );
             }
+            keyBytes = raw;
         }
         this.signingKey = Keys.hmacShaKeyFor(keyBytes);
     }
@@ -80,13 +91,5 @@ public class JwtService {
             .build()
             .parseSignedClaims(token)
             .getPayload();
-    }
-
-    private byte[] sha256(byte[] input) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(input);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
     }
 }
