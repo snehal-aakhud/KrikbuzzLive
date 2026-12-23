@@ -2,6 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { MapPin, Flame, Shield, TrendingUp } from 'lucide-react';
 import { StatusBadge } from './StatusBadge';
 
+const BALL_DESC = {
+  '0': 'Dot ball, no run',
+  '1': '1 run',
+  '2': '2 runs',
+  '3': '3 runs',
+  '4': 'Four runs',
+  '6': 'Six runs',
+  'W': 'Wicket',
+  'WD': 'Wide ball',
+  'NB': 'No ball',
+};
+
 function BallPill({ label }) {
   const styles = {
     '6': 'bg-gold/20 text-amber-300 border-gold/50 shadow-[0_0_10px_rgba(245,158,11,0.2)]',
@@ -14,6 +26,7 @@ function BallPill({ label }) {
   const cls = styles[label] || 'bg-live/15 text-live border-live/35';
   return (
     <span
+      aria-label={BALL_DESC[label] || `Delivery ${label}`}
       className={`inline-flex h-8 min-w-8 items-center justify-center rounded-full border px-2 text-xs font-bold tabular-nums animate-ball-in ${cls}`}
     >
       {label}
@@ -105,7 +118,7 @@ export function LiveScoreboard({ matchDetail, wsStatus, lastBallFlash }) {
 
           {/* Big Scoreboard Digits */}
           <div className="flex flex-wrap items-end gap-6 sm:gap-8">
-            <div>
+            <div aria-live="polite" aria-atomic="true">
               <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400">
                 {match.battingTeam} Score
               </p>

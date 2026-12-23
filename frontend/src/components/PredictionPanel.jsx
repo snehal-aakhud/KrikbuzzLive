@@ -121,6 +121,8 @@ export function PredictionPanel({ matchId, match, scoredBanner }) {
                 key={b.id}
                 onClick={() => handlePredict(b.id)}
                 disabled={disabled}
+                aria-pressed={isSelected}
+                aria-label={`Predict ${b.label} runs for Over ${nextOver || ''}`}
                 className={`group relative rounded-xl border p-3 text-center transition ${
                   isSelected
                     ? 'border-live bg-live/15 text-live shadow-lg shadow-live/10'
@@ -161,6 +163,7 @@ export function PredictionPanel({ matchId, match, scoredBanner }) {
 
         {feedback && (
           <div
+            role={feedback.type === 'error' ? 'alert' : 'status'}
             className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
               feedback.type === 'success'
                 ? 'border-live/30 bg-live/10 text-live'

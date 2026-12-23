@@ -44,8 +44,14 @@ public class PredictionService {
 
     @Transactional
     public PredictionDto placePrediction(String matchId, Long userId, PredictionRequest request) {
-        Match match = matchRepository.findById(matchId)
+        // Acquire row lock on match so over-start locking cannot race with a live delivery commit.
+        Match match = matchRepository.findByIdForUpdate(matchId)
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "MATCH_NOT_FOUND", "Match not found: " + matchId));
+
+        if (!"LIVE".equals(match.getStatus())) {
+            throw new ApiException(HttpStatus.CONFLICT, "INNINGS_NOT_OPEN",
+                "Predictions are paused while the match status is " + match.getStatus() + ".");
+        }
 
         String bucket = request.bucket().trim();
         if (!BUCKETS.contains(bucket)) {

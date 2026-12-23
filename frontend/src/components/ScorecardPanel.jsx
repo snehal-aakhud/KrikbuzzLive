@@ -17,10 +17,12 @@ export function ScorecardPanel({ matchDetail }) {
             Live Scorecard
           </h2>
         </div>
-        <div className="inline-flex rounded-lg bg-navy-900 p-0.5 border border-navy-700/70">
+        <div role="tablist" aria-label="Scorecard view" className="inline-flex rounded-lg bg-navy-900 p-0.5 border border-navy-700/70">
           {['batting', 'bowling'].map((t) => (
             <button
               key={t}
+              role="tab"
+              aria-selected={tab === t}
               onClick={() => setTab(t)}
               className={`rounded-md px-3 py-1 text-xs font-semibold capitalize transition ${
                 tab === t

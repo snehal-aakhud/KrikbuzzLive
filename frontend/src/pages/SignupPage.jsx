@@ -46,11 +46,13 @@ export function SignupPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Full Name</label>
+            <label htmlFor="signup-name" className="block text-xs font-medium text-slate-300 mb-1">Full Name</label>
             <input
+              id="signup-name"
               type="text"
               required
               minLength={2}
+              autoComplete="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Aarav Sharma"
@@ -58,10 +60,12 @@ export function SignupPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Email</label>
+            <label htmlFor="signup-email" className="block text-xs font-medium text-slate-300 mb-1">Email</label>
             <input
+              id="signup-email"
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="fan@example.com"
@@ -69,11 +73,13 @@ export function SignupPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Password</label>
+            <label htmlFor="signup-password" className="block text-xs font-medium text-slate-300 mb-1">Password</label>
             <input
+              id="signup-password"
               type="password"
               required
               minLength={8}
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Min 8 chars (A-Z, a-z, 0-9)"
@@ -85,7 +91,7 @@ export function SignupPage() {
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>

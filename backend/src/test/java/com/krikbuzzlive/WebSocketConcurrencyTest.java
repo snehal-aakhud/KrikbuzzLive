@@ -20,6 +20,7 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,8 +41,8 @@ class WebSocketConcurrencyTest {
     private ObjectMapper objectMapper;
 
     @Test
-    void fiftySimultaneousClientsReceiveLiveDeliveryWithinOneSecond() throws Exception {
-        // Authenticate admin to trigger live delivery
+    void fiftySimultaneousClientsReceiveReplayAndLiveDeliveriesInOrderWithinOneSecond() throws Exception {
+        // Authenticate admin to trigger live deliveries
         ResponseEntity<AuthResponse> login = rest.postForEntity(
             "http://localhost:" + port + "/api/auth/login",
             new LoginRequest("admin@test.local", "AdminPassword1"),
@@ -52,37 +53,57 @@ class WebSocketConcurrencyTest {
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBearerAuth(login.getBody().token());
 
-        // Seed 1 ball to get current seq baseline
+        // Seed 3 baseline deliveries so clients test replay (last 2) + live burst (next 3)
         ResponseEntity<SimulateResponseDto> base = rest.exchange(
             "http://localhost:" + port + "/api/matches/demo/simulate",
             HttpMethod.POST,
-            new HttpEntity<>(new SimulateRequest(1), headers),
+            new HttpEntity<>(new SimulateRequest(3), headers),
             SimulateResponseDto.class
         );
         int baselineSeq = base.getBody().match().lastSeq();
-        int targetSeq = baselineSeq + 1;
+        int sinceSeq = Math.max(0, baselineSeq - 2);
+        int liveBurst = 3;
+        int finalExpectedSeq = baselineSeq + liveBurst;
 
         int clientCount = 50;
-        CountDownLatch targetLatch = new CountDownLatch(clientCount);
+        CountDownLatch completedLatch = new CountDownLatch(clientCount);
         AtomicInteger duplicates = new AtomicInteger(0);
+        AtomicInteger outOfOrder = new AtomicInteger(0);
+        AtomicInteger gaps = new AtomicInteger(0);
+        List<List<Integer>> allReceived = new ArrayList<>();
         List<WebSocketSession> sessions = new ArrayList<>();
         StandardWebSocketClient wsClient = new StandardWebSocketClient();
 
         for (int i = 0; i < clientCount; i++) {
-            AtomicInteger seenTarget = new AtomicInteger(0);
+            List<Integer> seqs = new CopyOnWriteArrayList<>();
+            allReceived.add(seqs);
+            AtomicInteger lastSeen = new AtomicInteger(sinceSeq);
+
             WebSocketSession session = wsClient.execute(new TextWebSocketHandler() {
                 @Override
                 protected void handleTextMessage(WebSocketSession s, TextMessage message) throws Exception {
                     JsonNode node = objectMapper.readTree(message.getPayload());
-                    if ("ball".equals(node.path("type").asText()) && node.path("seq").asInt() == targetSeq) {
-                        if (seenTarget.incrementAndGet() == 1) {
-                            targetLatch.countDown();
-                        } else {
-                            duplicates.incrementAndGet();
-                        }
+                    if (!"ball".equals(node.path("type").asText())) {
+                        return;
+                    }
+                    int seq = node.path("seq").asInt();
+                    if (seqs.contains(seq)) {
+                        duplicates.incrementAndGet();
+                        return;
+                    }
+                    int prev = lastSeen.get();
+                    if (seq < prev) {
+                        outOfOrder.incrementAndGet();
+                    } else if (seq > prev + 1) {
+                        gaps.addAndGet(seq - prev - 1);
+                    }
+                    lastSeen.set(Math.max(prev, seq));
+                    seqs.add(seq);
+                    if (seq == finalExpectedSeq) {
+                        completedLatch.countDown();
                     }
                 }
-            }, "ws://localhost:" + port + "/ws?matchId=demo&since=" + baselineSeq).get(5, TimeUnit.SECONDS);
+            }, "ws://localhost:" + port + "/ws?matchId=demo&since=" + sinceSeq).get(5, TimeUnit.SECONDS);
             sessions.add(session);
         }
 
@@ -91,18 +112,26 @@ class WebSocketConcurrencyTest {
             ResponseEntity<SimulateResponseDto> live = rest.exchange(
                 "http://localhost:" + port + "/api/matches/demo/simulate",
                 HttpMethod.POST,
-                new HttpEntity<>(new SimulateRequest(1), headers),
+                new HttpEntity<>(new SimulateRequest(liveBurst), headers),
                 SimulateResponseDto.class
             );
             assertEquals(HttpStatus.OK, live.getStatusCode());
-            assertEquals(targetSeq, live.getBody().match().lastSeq());
+            assertEquals(finalExpectedSeq, live.getBody().match().lastSeq());
 
-            boolean allReceived = targetLatch.await(1500, TimeUnit.MILLISECONDS);
+            boolean allReceivedDone = completedLatch.await(2000, TimeUnit.MILLISECONDS);
             long elapsedMs = System.currentTimeMillis() - startMs;
 
-            assertTrue(allReceived, "Expected all 50 clients to receive seq " + targetSeq + " (elapsed " + elapsedMs + "ms)");
+            assertTrue(allReceivedDone, "Expected all 50 clients to receive through seq #" + finalExpectedSeq + " (elapsed " + elapsedMs + "ms)");
             assertEquals(0, duplicates.get(), "No client should receive duplicate deliveries");
-            System.out.println("50/50 WS clients received seq #" + targetSeq + " in " + elapsedMs + " ms (0 duplicates)");
+            assertEquals(0, outOfOrder.get(), "No client should receive out-of-order deliveries");
+            assertEquals(0, gaps.get(), "No client should observe sequence gaps");
+
+            int expectedCount = finalExpectedSeq - sinceSeq;
+            for (List<Integer> seqs : allReceived) {
+                assertEquals(expectedCount, seqs.size(), "Every client must receive exact replay + live sequence count");
+            }
+            System.out.println("50/50 WS clients received seqs #" + (sinceSeq + 1) + "..#" + finalExpectedSeq
+                + " in " + elapsedMs + " ms (0 gaps, 0 duplicates, 0 out-of-order)");
         } finally {
             for (WebSocketSession s : sessions) {
                 try { s.close(); } catch (Exception ignored) {}

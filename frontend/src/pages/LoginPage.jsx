@@ -45,10 +45,12 @@ export function LoginPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Email</label>
+            <label htmlFor="login-email" className="block text-xs font-medium text-slate-300 mb-1">Email</label>
             <input
+              id="login-email"
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="fan@example.com"
@@ -56,10 +58,12 @@ export function LoginPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Password</label>
+            <label htmlFor="login-password" className="block text-xs font-medium text-slate-300 mb-1">Password</label>
             <input
+              id="login-password"
               type="password"
               required
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
@@ -68,7 +72,7 @@ export function LoginPage() {
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>

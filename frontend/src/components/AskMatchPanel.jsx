@@ -76,6 +76,7 @@ export function AskMatchPanel({ matchId }) {
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             maxLength={300}
+            aria-label="Ask a question about the match"
             placeholder="e.g. Who is the top scorer?"
             className="flex-1 rounded-xl border border-navy-700 bg-navy-950/90 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-400/60 focus:outline-none transition"
           />
@@ -84,13 +85,13 @@ export function AskMatchPanel({ matchId }) {
             disabled={asking || !question.trim()}
             className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-bold text-navy-950 hover:bg-sky-400 transition disabled:opacity-40"
           >
-            <Send className="h-3.5 w-3.5" />
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
             {asking ? '...' : 'Ask'}
           </button>
         </form>
 
         {error && (
-          <div className="flex items-center gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+          <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>

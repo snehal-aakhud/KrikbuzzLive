@@ -15,6 +15,15 @@ export function AuthModal() {
     setError(null);
   }, [authModalMode]);
 
+  useEffect(() => {
+    if (!authModalMode) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') closeAuthModal();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authModalMode, closeAuthModal]);
+
   if (!authModalMode) return null;
   const isSignup = authModalMode === 'signup';
 
@@ -40,21 +49,30 @@ export function AuthModal() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="auth-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeAuthModal();
+      }}
+    >
       <div className="panel-card relative w-full max-w-md p-6 animate-ball-in">
         <button
           onClick={closeAuthModal}
+          aria-label="Close authentication modal"
           className="absolute right-4 top-4 rounded-lg p-1 text-slate-400 hover:bg-navy-800 hover:text-white transition"
         >
-          <X className="h-5 w-5" />
+          <X className="h-5 w-5" aria-hidden="true" />
         </button>
 
         <div className="flex items-center gap-2.5 mb-5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-live text-navy-950">
-            <Radio className="h-5 w-5" strokeWidth={2.5} />
+            <Radio className="h-5 w-5" strokeWidth={2.5} aria-hidden="true" />
           </div>
           <div>
-            <h2 className="font-display text-lg font-bold text-white">
+            <h2 id="auth-modal-title" className="font-display text-lg font-bold text-white">
               {isSignup ? 'Join KRIKBUZZ LIVE' : 'Welcome Back'}
             </h2>
             <p className="text-xs text-slate-400">
@@ -68,11 +86,13 @@ export function AuthModal() {
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {isSignup && (
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Full Name</label>
+              <label htmlFor="auth-modal-name" className="block text-xs font-medium text-slate-300 mb-1">Full Name</label>
               <input
+                id="auth-modal-name"
                 type="text"
                 required
                 minLength={2}
+                autoComplete="name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Aarav Sharma"
@@ -82,10 +102,12 @@ export function AuthModal() {
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Email</label>
+            <label htmlFor="auth-modal-email" className="block text-xs font-medium text-slate-300 mb-1">Email</label>
             <input
+              id="auth-modal-email"
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="fan@example.com"
@@ -94,11 +116,13 @@ export function AuthModal() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Password</label>
+            <label htmlFor="auth-modal-password" className="block text-xs font-medium text-slate-300 mb-1">Password</label>
             <input
+              id="auth-modal-password"
               type="password"
               required
               minLength={isSignup ? 8 : 1}
+              autoComplete={isSignup ? 'new-password' : 'current-password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder={isSignup ? 'Min 8 chars (A-Z, a-z, 0-9)' : '••••••••'}
@@ -112,7 +136,7 @@ export function AuthModal() {
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>

@@ -35,7 +35,7 @@ export function CommentaryFeed({ balls }) {
         </span>
       </div>
 
-      <div className="max-h-[460px] overflow-y-auto divide-y divide-navy-800/80">
+      <div role="feed" aria-label="Ball-by-ball commentary" className="max-h-[460px] overflow-y-auto divide-y divide-navy-800/80">
         {balls.length === 0 ? (
           <div className="p-5">
             <EmptyState

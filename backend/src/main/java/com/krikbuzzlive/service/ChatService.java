@@ -12,6 +12,8 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -75,8 +77,8 @@ public class ChatService {
             );
         }
 
-        // 3. Persist & broadcast
-        ChatMessage saved = chatMessageRepository.save(new ChatMessage(
+        // 3. Persist first, then broadcast strictly after DB commit
+        ChatMessage saved = chatMessageRepository.saveAndFlush(new ChatMessage(
             matchId,
             user.getId(),
             user.getName(),
@@ -86,7 +88,16 @@ public class ChatService {
         ));
 
         ChatMessageDto dto = ChatMessageDto.from(saved);
-        broadcaster.broadcastChat(dto);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    broadcaster.broadcastChat(dto);
+                }
+            });
+        } else {
+            broadcaster.broadcastChat(dto);
+        }
         return dto;
     }
 }

@@ -44,7 +44,7 @@ export function Navbar({ matchId = 'demo', wsStatus, aiConfigured, onSimulated }
             </div>
           </Link>
 
-          <nav className="hidden md:flex items-center gap-1">
+          <nav aria-label="Main navigation" className="hidden md:flex items-center gap-1">
             <Link
               to="/"
               className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
@@ -116,6 +116,7 @@ export function Navbar({ matchId = 'demo', wsStatus, aiConfigured, onSimulated }
               <button
                 onClick={logout}
                 title="Log out"
+                aria-label="Log out"
                 className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-navy-700 bg-navy-850 text-slate-300 hover:border-red-500/40 hover:text-red-300 transition"
               >
                 <LogOut className="h-4 w-4" />

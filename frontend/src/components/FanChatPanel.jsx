@@ -69,7 +69,7 @@ export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
         </span>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+      <div role="log" aria-live="polite" aria-label="Live fan chat messages" className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
         {messages.length === 0 ? (
           <EmptyState
             icon={MessagesSquare}
@@ -116,6 +116,7 @@ export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
 
       {notice && (
         <div
+          role="alert"
           className={`mx-3 mb-2 flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] shrink-0 ${
             notice.type === 'moderation'
               ? 'border-red-500/40 bg-red-500/10 text-red-300'
@@ -140,15 +141,17 @@ export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           maxLength={500}
+          aria-label="Fan chat message"
           placeholder={isAuthenticated ? 'Drop your reaction...' : 'Log in to join fan chat'}
           className="flex-1 rounded-xl border border-navy-700 bg-navy-950/90 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-live/60 focus:outline-none transition"
         />
         <button
           type="submit"
+          aria-label="Send chat message"
           disabled={sending || (isAuthenticated && !text.trim())}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-live text-navy-950 hover:bg-live-dim transition disabled:opacity-40"
         >
-          <Send className="h-4 w-4" />
+          <Send className="h-4 w-4" aria-hidden="true" />
         </button>
       </form>
     </section>

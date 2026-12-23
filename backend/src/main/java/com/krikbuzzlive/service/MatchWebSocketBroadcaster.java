@@ -18,9 +18,19 @@ import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorato
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * Race-safe WebSocket broadcaster supporting gap-free replay + live handoff:
+ * 1. Registers client with replaying=true BEFORE querying PostgreSQL.
+ * 2. Replays all seq > since in ascending order.
+ * 3. Drains buffered live events strictly in ascending order, skipping duplicates.
+ * 4. During live streaming, serializes outbound delivery per client via a FIFO queue
+ *    and detects/heals any out-of-order seq gap (lastSentSeq + 1 .. seq - 1) from PostgreSQL.
+ */
 @Service
 public class MatchWebSocketBroadcaster {
 
@@ -59,7 +69,9 @@ public class MatchWebSocketBroadcaster {
                 for (Delivery delivery : missed) {
                     if (delivery.getSeq() > client.lastSentSeq) {
                         String json = serializeBallEvent(DeliveryDto.from(delivery), null, true);
-                        sendRaw(client, json);
+                        if (!sendRaw(client, json)) {
+                            return;
+                        }
                         client.lastSentSeq = delivery.getSeq();
                     }
                 }
@@ -68,13 +80,20 @@ public class MatchWebSocketBroadcaster {
                 client.liveBuffer.sort(Comparator.comparingInt(e -> e.seq));
                 for (PendingBallEvent event : client.liveBuffer) {
                     if (event.seq > client.lastSentSeq) {
-                        sendRaw(client, event.json);
+                        if (!fillGapIfNeeded(client, event.seq)) {
+                            return;
+                        }
+                        if (!sendRaw(client, event.json)) {
+                            return;
+                        }
                         client.lastSentSeq = event.seq;
                     }
                 }
                 client.liveBuffer.clear();
                 client.replaying = false;
             }
+            // Drain any non-ball messages queued while replaying
+            scheduleOutboundDrain(client);
             log.debug("WS session {} subscribed to match {} (since={}, replayed={})",
                 client.id, matchId, safeSince, missed.size());
         } catch (Exception ex) {
@@ -84,6 +103,7 @@ public class MatchWebSocketBroadcaster {
     }
 
     public void unregister(WebSocketSession rawSession) {
+        if (rawSession == null) return;
         ClientSession client = sessionsById.remove(rawSession.getId());
         if (client != null) {
             CopyOnWriteArraySet<ClientSession> room = rooms.get(client.matchId);
@@ -105,7 +125,12 @@ public class MatchWebSocketBroadcaster {
         int seq = ball.seq();
 
         for (ClientSession client : room) {
-            wsBroadcastExecutor.execute(() -> deliverBallToClient(client, seq, json));
+            if (!client.session.isOpen()) {
+                unregister(client.session);
+                continue;
+            }
+            client.inboundBalls.add(new PendingBallEvent(seq, json));
+            scheduleOutboundDrain(client);
         }
     }
 
@@ -116,7 +141,7 @@ public class MatchWebSocketBroadcaster {
         payload.put("seq", seq);
         payload.put("commentary", commentary);
         payload.put("commentarySource", commentarySource);
-        broadcastGeneric(matchId, payload);
+        enqueueGeneric(matchId, payload);
     }
 
     public void broadcastChat(ChatMessageDto message) {
@@ -124,7 +149,7 @@ public class MatchWebSocketBroadcaster {
         payload.put("type", "chat");
         payload.put("matchId", message.matchId());
         payload.put("message", message);
-        broadcastGeneric(message.matchId(), payload);
+        enqueueGeneric(message.matchId(), payload);
     }
 
     public void broadcastLeaderboard(String matchId, List<LeaderboardEntryDto> leaderboard, int scoredOver, int actualRuns, String actualBucket) {
@@ -135,47 +160,119 @@ public class MatchWebSocketBroadcaster {
         payload.put("actualRuns", actualRuns);
         payload.put("actualBucket", actualBucket);
         payload.put("leaderboard", leaderboard);
-        broadcastGeneric(matchId, payload);
+        enqueueGeneric(matchId, payload);
     }
 
     public int getConnectedClientCount() {
         return sessionsById.size();
     }
 
-    private void deliverBallToClient(ClientSession client, int seq, String json) {
-        if (!client.session.isOpen()) {
-            unregister(client.session);
-            return;
-        }
-        synchronized (client.lock) {
-            if (client.replaying) {
-                client.liveBuffer.add(new PendingBallEvent(seq, json));
-                return;
-            }
-            if (seq > client.lastSentSeq) {
-                sendRaw(client, json);
-                client.lastSentSeq = seq;
-            }
-        }
-    }
-
-    private void broadcastGeneric(String matchId, Map<String, Object> payload) {
+    private void enqueueGeneric(String matchId, Map<String, Object> payload) {
         CopyOnWriteArraySet<ClientSession> room = rooms.get(matchId);
         if (room == null || room.isEmpty()) {
             return;
         }
         String json = toJson(payload);
         for (ClientSession client : room) {
-            wsBroadcastExecutor.execute(() -> {
-                if (!client.session.isOpen()) {
-                    unregister(client.session);
-                    return;
-                }
-                synchronized (client.lock) {
-                    sendRaw(client, json);
-                }
-            });
+            if (!client.session.isOpen()) {
+                unregister(client.session);
+                continue;
+            }
+            client.inboundGeneric.add(json);
+            scheduleOutboundDrain(client);
         }
+    }
+
+    private void scheduleOutboundDrain(ClientSession client) {
+        if (!client.draining.compareAndSet(false, true)) {
+            return;
+        }
+        wsBroadcastExecutor.execute(() -> drainClient(client));
+    }
+
+    private void drainClient(ClientSession client) {
+        try {
+            while (client.session.isOpen()) {
+                boolean didWork = false;
+                synchronized (client.lock) {
+                    if (client.replaying) {
+                        // Move balls into liveBuffer so replay phase drains them cleanly in order.
+                        PendingBallEvent ball;
+                        while ((ball = client.inboundBalls.poll()) != null) {
+                            client.liveBuffer.add(ball);
+                        }
+                        break;
+                    }
+
+                    // Collect & sort pending live balls in strict ascending seq order
+                    List<PendingBallEvent> batch = null;
+                    PendingBallEvent b;
+                    while ((b = client.inboundBalls.poll()) != null) {
+                        if (batch == null) batch = new ArrayList<>();
+                        batch.add(b);
+                    }
+                    if (batch != null) {
+                        didWork = true;
+                        batch.sort(Comparator.comparingInt(e -> e.seq));
+                        for (PendingBallEvent event : batch) {
+                            if (event.seq <= client.lastSentSeq) {
+                                continue;
+                            }
+                            if (!fillGapIfNeeded(client, event.seq)) {
+                                return;
+                            }
+                            if (!sendRaw(client, event.json)) {
+                                return;
+                            }
+                            client.lastSentSeq = event.seq;
+                        }
+                    }
+
+                    String generic;
+                    while ((generic = client.inboundGeneric.poll()) != null) {
+                        didWork = true;
+                        if (!sendRaw(client, generic)) {
+                            return;
+                        }
+                    }
+                }
+                if (!didWork) {
+                    break;
+                }
+            }
+        } finally {
+            client.draining.set(false);
+            // Re-check queues after releasing flag to avoid missed wakeups
+            if (client.session.isOpen() && !client.replaying
+                && (!client.inboundBalls.isEmpty() || !client.inboundGeneric.isEmpty())) {
+                scheduleOutboundDrain(client);
+            }
+        }
+    }
+
+    /**
+     * If a concurrent commit caused seq > lastSentSeq + 1, load the missing committed rows
+     * from PostgreSQL and transmit them in strict ascending order before sending targetSeq.
+     */
+    private boolean fillGapIfNeeded(ClientSession client, int targetSeq) {
+        if (targetSeq <= client.lastSentSeq + 1) {
+            return true;
+        }
+        List<Delivery> gap = deliveryRepository.findByMatchIdAndSeqGreaterThanOrderBySeqAsc(
+            client.matchId, client.lastSentSeq);
+        for (Delivery d : gap) {
+            if (d.getSeq() >= targetSeq) {
+                break;
+            }
+            if (d.getSeq() > client.lastSentSeq) {
+                String gapJson = serializeBallEvent(DeliveryDto.from(d), null, true);
+                if (!sendRaw(client, gapJson)) {
+                    return false;
+                }
+                client.lastSentSeq = d.getSeq();
+            }
+        }
+        return true;
     }
 
     private String serializeBallEvent(DeliveryDto ball, MatchSummaryDto match, boolean replayed) {
@@ -199,18 +296,21 @@ public class MatchWebSocketBroadcaster {
         }
     }
 
-    private void sendRaw(ClientSession client, String json) {
+    private boolean sendRaw(ClientSession client, String json) {
         if (!client.session.isOpen()) {
-            return;
+            unregister(client.session);
+            return false;
         }
         try {
             client.session.sendMessage(new TextMessage(json));
+            return true;
         } catch (IOException | IllegalStateException ex) {
             log.debug("Closing unreachable WS session {}: {}", client.id, ex.getMessage());
             try {
                 client.session.close();
             } catch (IOException ignored) {}
             unregister(client.session);
+            return false;
         }
     }
 
@@ -230,7 +330,10 @@ public class MatchWebSocketBroadcaster {
         final WebSocketSession session;
         final Object lock = new Object();
         final List<PendingBallEvent> liveBuffer = new ArrayList<>();
-        boolean replaying = true;
+        final ConcurrentLinkedQueue<PendingBallEvent> inboundBalls = new ConcurrentLinkedQueue<>();
+        final ConcurrentLinkedQueue<String> inboundGeneric = new ConcurrentLinkedQueue<>();
+        final AtomicBoolean draining = new AtomicBoolean(false);
+        volatile boolean replaying = true;
         int lastSentSeq;
 
         ClientSession(String id, String matchId, WebSocketSession session, int initialSince) {
