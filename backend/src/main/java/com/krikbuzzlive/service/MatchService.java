@@ -1,7 +1,6 @@
 package com.krikbuzzlive.service;
 
 import com.krikbuzzlive.dto.*;
-import com.krikbuzzlive.entity.Delivery;
 import com.krikbuzzlive.entity.Match;
 import com.krikbuzzlive.entity.MatchPlayer;
 import com.krikbuzzlive.exception.ApiException;
@@ -22,15 +21,18 @@ public class MatchService {
     private final MatchRepository matchRepository;
     private final MatchPlayerRepository playerRepository;
     private final DeliveryRepository deliveryRepository;
+    private final MatchStatsService matchStatsService;
 
     public MatchService(
         MatchRepository matchRepository,
         MatchPlayerRepository playerRepository,
-        DeliveryRepository deliveryRepository
+        DeliveryRepository deliveryRepository,
+        MatchStatsService matchStatsService
     ) {
         this.matchRepository = matchRepository;
         this.playerRepository = playerRepository;
         this.deliveryRepository = deliveryRepository;
+        this.matchStatsService = matchStatsService;
     }
 
     @Transactional(readOnly = true)
@@ -46,21 +48,23 @@ public class MatchService {
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "MATCH_NOT_FOUND", "Match not found: " + matchId));
 
         List<MatchPlayer> allPlayers = playerRepository.findByMatchIdOrderByTeamShortAscBattingOrderAsc(matchId);
-
-        PlayerStatDto striker = findPlayer(allPlayers, match.getStrikerId());
-        PlayerStatDto nonStriker = findPlayer(allPlayers, match.getNonStrikerId());
-        PlayerStatDto currentBowler = findPlayer(allPlayers, match.getBowlerId());
+        // Derive scorecard stats directly from the deliveries table so scoreboard and Ask the Match always agree.
+        MatchStatsService.MatchStatsSnapshot stats = matchStatsService.compute(match);
 
         List<PlayerStatDto> battingCard = allPlayers.stream()
             .filter(p -> p.getTeamShort().equals(match.getBattingTeam()))
-            .map(PlayerStatDto::from)
+            .map(p -> toPlayerStatDto(p, stats.currentBatterById().get(p.getId()), stats.currentBowlerById().get(p.getId())))
             .toList();
 
         List<PlayerStatDto> bowlingCard = allPlayers.stream()
             .filter(p -> p.getTeamShort().equals(match.getBowlingTeam()))
-            .filter(p -> p.getBallsBowled() > 0 || Objects.equals(p.getId(), match.getBowlerId()))
-            .map(PlayerStatDto::from)
+            .filter(p -> stats.currentBowlerById().containsKey(p.getId()) || Objects.equals(p.getId(), match.getBowlerId()))
+            .map(p -> toPlayerStatDto(p, stats.currentBatterById().get(p.getId()), stats.currentBowlerById().get(p.getId())))
             .toList();
+
+        PlayerStatDto striker = findPlayerStat(allPlayers, match.getStrikerId(), stats);
+        PlayerStatDto nonStriker = findPlayerStat(allPlayers, match.getNonStrikerId(), stats);
+        PlayerStatDto currentBowler = findPlayerStat(allPlayers, match.getBowlerId(), stats);
 
         int currentOver = match.getCurrentOverNumber();
         List<DeliveryDto> currentOverBalls = deliveryRepository
@@ -76,8 +80,20 @@ public class MatchService {
             .map(DeliveryDto::from)
             .toList();
 
+        MatchStatsService.InningsSummary inn = stats.currentInningsSummary();
+        MatchSummaryDto summary = new MatchSummaryDto(
+            match.getId(), match.getTitle(), match.getVenue(), match.getFormat(), match.getOversLimit(),
+            match.getTeamAName(), match.getTeamAShort(), match.getTeamAColor(),
+            match.getTeamBName(), match.getTeamBShort(), match.getTeamBColor(),
+            match.getStatus(), match.getCycle(), match.getInnings(), match.getBattingTeam(), match.getBowlingTeam(),
+            inn.totalRuns(), inn.wicketsFallen(), inn.legalBalls(), inn.overs(), inn.runRate(),
+            inn.extras(), inn.wideRuns(), inn.noBallCount(), match.getTargetRuns(), match.getFirstInningsSummary(),
+            match.getLastSeq(), match.getCurrentOverNumber(), match.getNextPredictableOver(),
+            match.getPartnershipRuns(), match.getPartnershipBalls(), match.getResultText(), match.getUpdatedAt()
+        );
+
         return new MatchDetailDto(
-            MatchSummaryDto.from(match),
+            summary,
             striker,
             nonStriker,
             currentBowler,
@@ -102,12 +118,38 @@ public class MatchService {
         return new BallsResponseDto(matchId, safeSince, match.getLastSeq(), balls, MatchSummaryDto.from(match));
     }
 
-    private PlayerStatDto findPlayer(List<MatchPlayer> players, Long id) {
+    private PlayerStatDto findPlayerStat(List<MatchPlayer> players, Long id, MatchStatsService.MatchStatsSnapshot stats) {
         if (id == null) return null;
         return players.stream()
             .filter(p -> Objects.equals(p.getId(), id))
             .findFirst()
-            .map(PlayerStatDto::from)
+            .map(p -> toPlayerStatDto(p, stats.currentBatterById().get(p.getId()), stats.currentBowlerById().get(p.getId())))
             .orElse(null);
+    }
+
+    private PlayerStatDto toPlayerStatDto(
+        MatchPlayer p,
+        MatchStatsService.BatterAgg bat,
+        MatchStatsService.BowlerAgg bowl
+    ) {
+        int runs = bat != null ? bat.runs() : 0;
+        int balls = bat != null ? bat.balls() : 0;
+        int fours = bat != null ? bat.fours() : 0;
+        int sixes = bat != null ? bat.sixes() : 0;
+        boolean isOut = bat != null && bat.out();
+        String dismissal = bat != null ? bat.dismissalText() : null;
+        double sr = MatchStatsService.computeStrikeRate(runs, balls);
+
+        int ballsBowled = bowl != null ? bowl.legalBalls() : 0;
+        int runsConceded = bowl != null ? bowl.runsConceded() : 0;
+        int wicketsTaken = bowl != null ? bowl.wicketsTaken() : 0;
+        String oversBowled = MatchStatsService.formatOvers(ballsBowled);
+        double economy = MatchStatsService.computeEconomy(runsConceded, ballsBowled);
+
+        return new PlayerStatDto(
+            p.getId(), p.getTeamShort(), p.getName(), p.getPlayerRole(), p.getBattingOrder(),
+            runs, balls, fours, sixes, sr, isOut, dismissal,
+            ballsBowled, oversBowled, runsConceded, wicketsTaken, economy
+        );
     }
 }
