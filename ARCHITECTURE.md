@@ -1,171 +1,455 @@
-# KRIKBUZZ LIVE — Architecture Documentation
+# KRIKBUZZ LIVE — Technical Architecture
 
-> Production architecture, database schema, real-time delivery guarantees, prediction scoring, AI grounding pipeline, trade-offs, and 100,000-fan scaling plan.
+> Detailed technical architecture of the **implemented** KRIKBUZZ LIVE system, grounded strictly in the repository's Spring Boot 3.4.2 backend, React 18 frontend, Flyway PostgreSQL schema, WebSocket broadcaster, and Groq AI pipeline.
 
-## 1. System Architecture Diagram
+---
 
-```text
-                        +---------------------------------------+
-                        |     Fans / Admins (Web & Mobile)      |
-                        |   React 18 + Vite + Tailwind + Axios  |
-                        |     Reconnecting WS (?since=<seq>)    |
-                        +-------------------+-------------------+
-                                            |
-                       HTTPS / REST + JWT   |   WSS /ws?matchId=demo&since=<seq>
-                                            v
-+-------------------------------------------------------------------------------+
-|                     Spring Boot 3.4.2 Backend (Java 22)                       |
-|                                                                               |
-|  [Security Filter Chain]                                                      |
-|    - Stateless JWT auth (HS256, jjwt 0.12.6) + BCrypt(10)                     |
-|    - RBAC: FAN (public signup) / ADMIN (env-seeded only)                      |
-|    - Strict CORS + WebSocket origin allow-list                                |
-|                                                                               |
-|  [REST Controllers]                                                           |
-|    - HealthController         GET  /api/health                                |
-|    - AuthController           POST /api/auth/signup, /login                   |
-|    - MatchController          GET  /api/matches, /{id}, /{id}/balls?since=N   |
-|                               POST /api/matches/{id}/simulate (ADMIN only)    |
-|    - PredictionController     POST /api/matches/{id}/predictions              |
-|                               GET  /api/matches/{id}/predictions/me           |
-|                               GET  /api/matches/{id}/leaderboard              |
-|    - ChatController           GET/POST /api/matches/{id}/chat                 |
-|    - AskController            POST /api/matches/{id}/ask                      |
-|                                                                               |
-|  [Core Services]                                                              |
-|    - MatchSimulationScheduler   @Scheduled(3s) continuous tick (even 0 users) |
-|    - MatchSimulationService     PESSIMISTIC_WRITE lock, monotonic seq         |
-|    - MatchStatsService          SQL GROUP BY single source of truth           |
-|    - MatchWebSocketBroadcaster  Register->Replay->Buffer->FIFO Drain + GapHeal|
-|    - PredictionService          Row-locked over lock, once-only scoring       |
-|    - ChatService                5/10s sliding window + afterCommit broadcast  |
-|    - GroqAiService              Async commentary, moderation, grounded Q&A    |
-|    - MatchQueryAiService        Verified SQL answer + LLM fact-check guard    |
-+-------------------------+---------------------------------+-------------------+
-                          | JDBC / HikariCP / Flyway        | HTTPS (Backend only)
-                          v                                 v
-        +----------------------------------+    +-------------------------------+
-        |          PostgreSQL 17           |    |           Groq API            |
-        |  users, matches, match_players,  |    |  Model: llama-3.1-8b-instant  |
-        |  deliveries, predictions,        |    |  - Async ball commentary      |
-        |  over_scoring_log, chat_messages |    |  - Grounded match Q&A         |
-        +----------------------------------+    |  - Chat content moderation    |
-                                                +-------------------------------+
+## 1. High-Level System Architecture
+
+```mermaid
+flowchart TB
+    subgraph Client["Client Tier (Vercel CDN)"]
+        SPA["React 18 + Vite + Tailwind SPA<br/>DashboardPage / MatchesPage"]
+        Hook["useMatchStream Hook<br/>REST Hydration + WS Reconnect"]
+        API["Axios Client (lib/api.js)<br/>Bearer JWT Interceptor"]
+    end
+
+    subgraph Backend["Application Tier (Render Docker Container • Java 22 + Spring Boot 3.4.2)"]
+        Sec["SecurityFilterChain<br/>Stateless HS256 JWT + CORS"]
+        Ctrl["REST Controllers<br/>Auth, Match, Prediction, Chat, Ask, Health"]
+        Sched["MatchSimulationScheduler<br/>@Scheduled 3000ms + AtomicBoolean"]
+        Sim["MatchSimulationService<br/>PESSIMISTIC_WRITE + Cricket Rules"]
+        Stats["MatchStatsService<br/>SQL GROUP BY Aggregator"]
+        Pred["PredictionService<br/>Over Lock + Once-Only Scoring"]
+        Chat["ChatService + ChatRateLimiter<br/>5 msgs / 10s"]
+        WSHandler["MatchWebSocketHandler<br/>/ws?matchId=demo&since=seq"]
+        Broadcaster["MatchWebSocketBroadcaster<br/>Replay + LiveBuffer + FIFO + GapHeal"]
+        AI["GroqAiService + GroqRateLimiter<br/>+ MatchQueryAiService + LocalModerationService"]
+    end
+
+    subgraph Data["Persistence & External Services"]
+        PG[("Neon PostgreSQL<br/>Flyway V1__init.sql (7 Tables)")]
+        Groq["Groq Cloud API<br/>openai/gpt-oss-20b"]
+    end
+
+    SPA --> Hook
+    SPA --> API
+    API -->|HTTPS + JWT| Sec --> Ctrl
+    Hook <-->|WSS /ws| WSHandler --> Broadcaster
+    Sched --> Sim
+    Ctrl --> Sim
+    Ctrl --> Stats
+    Ctrl --> Pred
+    Ctrl --> Chat
+    Ctrl --> AI
+    Sim -->|afterCommit| Broadcaster
+    Sim -->|afterCommit @Async| AI
+    Chat -->|afterCommit| Broadcaster
+    Pred --> Broadcaster
+    Sim --> PG
+    Stats --> PG
+    Pred --> PG
+    Chat --> PG
+    Broadcaster -->|Replay & GapHeal| PG
+    AI -->|HTTPS| Groq
 ```
 
-## 2. Database Schema & Constraints
+---
 
-Managed by Flyway (`backend/src/main/resources/db/migration/V1__init.sql`). Hibernate runs with `ddl-auto: validate` in production so schema drift fails fast.
+## 2. Frontend Architecture
 
-| Table | Purpose | Key Constraints & Indexes |
-|---|---|---|
-| `users` | Registered fans and env-seeded admins | `PK(id)`, `UNIQUE(email)`, BCrypt `password_hash`, `role IN (FAN, ADMIN)` |
-| `matches` | Live match header & state machine (`LIVE`, `INNINGS_BREAK`, `COMPLETED`) | `PK(id)`, tracks `cycle`, `innings`, `last_seq`, `legal_balls`, `runs`, `wickets`, `extras`, `wides`, `no_balls`, `target_runs`, active striker/non-striker/bowler IDs |
-| `match_players` | Team rosters per match & cached display fields | `PK(id)`, `FK(match_id) ON DELETE CASCADE`, `INDEX(match_id, team_short, batting_order)` |
-| `deliveries` | Immutable append-only ball-by-ball event log (**authoritative source of truth**) | `PK(id)`, `UNIQUE(match_id, seq)`, `INDEX(match_id, seq)`, `INDEX(match_id, cycle, innings, over_number)` |
-| `predictions` | Fan run-bucket predictions (`0-5`, `6-10`, `11+`) | `PK(id)`, `UNIQUE(match_id, user_id, cycle, innings, over_number)`, `INDEX(match_id, cycle, innings, over_number, scored)`, `INDEX(match_id, user_id, scored)` |
-| `over_scoring_log` | Idempotency ledger ensuring each over is scored strictly once | `PK(id)`, `UNIQUE(match_id, cycle, innings, over_number)` |
-| `chat_messages` | Persisted, moderated fan chat messages | `PK(id)`, `INDEX(match_id, created_at DESC)` |
+```mermaid
+flowchart TD
+    Main["main.jsx"] --> App["App.jsx (AuthProvider + BrowserRouter)"]
+    App --> Dash["/ & /matches/:id -> DashboardPage"]
+    App --> List["/matches -> MatchesPage"]
+    App --> Login["/login -> LoginPage"]
+    App --> Signup["/signup -> SignupPage"]
 
-### Why `deliveries` Is the Single Source of Truth
-Live scoreboard summaries (`GET /api/matches/{id}`), batting/bowling scorecards, and **Ask the Match** (`POST /api/matches/{id}/ask`) all compute statistics through `MatchStatsService` using cycle-scoped SQL `GROUP BY` aggregations directly on `deliveries`:
-- **Runs off bat vs. extras**: `SUM(runs_off_bat)` for batters; `SUM(total_runs)` for innings & bowler conceded runs.
-- **Legal deliveries & balls faced**: Wides and no-balls do **not** increment `is_legal` / overs / bowler balls bowled. Wides do **not** increment batter balls faced; no-balls **do** increment batter balls faced (standard cricket laws).
-- **Wickets**: `RUN_OUT` counts toward team `wickets_fallen` but is excluded from bowler `wickets_taken`.
-- **Cycle scoping**: Demo rollover increments `cycle` while keeping `seq` strictly monotonic forever; SQL aggregations filter by `(match_id, cycle)` so prior demo cycles never pollute the current match.
-
-## 3. WebSocket Replay & Race-Safe Live Handoff
-
-Endpoint: `ws://<host>/ws?matchId=demo&since=<seq>`
-
-### Commit-Before-Broadcast
-`MatchSimulationService.recordNextBall` acquires a `PESSIMISTIC_WRITE` lock on the `matches` row, increments `last_seq`, inserts the `deliveries` row, updates match/player state, and scores a completed over if applicable. WebSocket broadcast and async AI commentary are registered via `TransactionSynchronizationManager.registerSynchronization(... afterCommit)`. A delivery is **never** broadcast before PostgreSQL commits it.
-
-### Replay → Live Handoff Protocol (`MatchWebSocketBroadcaster`)
-1. **Subscribe first**: The session is decorated with `ConcurrentWebSocketSessionDecorator(2000ms, 128KB)` and inserted into `rooms[matchId]` with `replaying = true` **before** querying PostgreSQL.
-2. **Replay**: Query `deliveries WHERE match_id = ? AND seq > since ORDER BY seq ASC` and send each row as `{"type":"ball","seq":N,"replayed":true,...}`, advancing `client.lastSentSeq`.
-3. **Buffer & drain**: Any live ball broadcast while step 2 ran is placed in `client.inboundBalls` and moved into `client.liveBuffer` under `client.lock`. Under the same lock, `liveBuffer` is sorted ascending, any `seq <= lastSentSeq` is skipped (deduplication), any unexpected gap `(lastSentSeq+1 .. seq-1)` is healed from PostgreSQL, and remaining balls are sent.
-4. **Live FIFO streaming**: `replaying` flips to `false`. Each client drains `inboundBalls` strictly through a single active `drainClient` task (`AtomicBoolean draining`), sorting batches ascending, skipping duplicates, and healing any out-of-order commit gap from PostgreSQL before updating `lastSentSeq`.
-
-```text
-Client connects (?since=10)
-  -> Register in room (replaying=true)
-  -> Query DB seq > 10  [concurrent live ball #13 arrives -> buffered]
-  -> Send #11, #12 (replayed=true, lastSentSeq=12)
-  -> Drain buffer sorted: #13 > 12 -> send #13 (lastSentSeq=13)
-  -> replaying = false
-  -> Live deliveries drain via per-client FIFO + gap-heal
+    Dash --> Stream["useMatchStream(matchId)<br/>Hydrate REST + WS /ws"]
+    Dash --> Nav["Navbar (WS badge, AI badge, Admin Bowl Ball)"]
+    Dash --> Board["LiveScoreboard (Score, CRR/RRR, Over pills)"]
+    Dash --> Feed["CommentaryFeed (Ball-by-ball + AI badge)"]
+    Dash --> Ask["AskMatchPanel (POST /ask)"]
+    Dash --> Card["ScorecardPanel (Batting & Bowling tables)"]
+    Dash --> Predict["PredictionPanel (0-5, 6-10, 11+)"]
+    Dash --> LB["LeaderboardPanel (Ranked fans)"]
+    Dash --> Chat["FanChatPanel (Moderated live chat)"]
+    Dash --> Modal["AuthModal (Login / Signup)"]
 ```
 
-This guarantees **zero gaps, zero duplicates, and strict ascending `seq` order** per client across reconnections and rapid delivery bursts.
+---
 
-## 4. Prediction Locking & Once-Only Scoring
+## 3. Backend Layered Architecture
 
-- **Buckets**: `0-5`, `6-10`, `11+`.
-- **Submission & Lock (`PredictionService.placePrediction`)**:
-  - Acquires `PESSIMISTIC_WRITE` on the `matches` row so lock checks cannot race with the first ball of an over committing.
-  - Rejects submissions when match status is not `LIVE` (`409 INNINGS_NOT_OPEN`).
-  - Rejects any over that has already started (`targetOver < currentOver` or `COUNT(deliveries in over) > 0` → `409 OVER_LOCKED`).
-  - Prevents duplicates at both service and database layer via `UNIQUE (match_id, user_id, cycle, innings, over_number)` (`409 DUPLICATE_PREDICTION`).
-- **Once-Only Scoring (`PredictionService.scoreCompletedOver`)**:
-  - Triggered strictly when the 6th legal delivery completes an over.
-  - Checks and inserts into `over_scoring_log` with `UNIQUE (match_id, cycle, innings, over_number)` inside the transaction.
-  - Scoring matrix:
-    - Exact bucket match: **10 points**
-    - Adjacent bucket (`|idx_pred - idx_actual| == 1`): **3 points**
-    - Non-adjacent (`0-5` vs `11+`): **0 points**
-  - Leaderboard aggregates all scored predictions, sorted by `totalPoints DESC, exactHits DESC, predictionsCount ASC`, and broadcasts `type: "leaderboard"` post-commit.
+1. **Web / Transport Layer (`controller/*`, `websocket/*`, `security/*`)**:
+   - 6 REST controllers (`AuthController`, `MatchController`, `PredictionController`, `ChatController`, `AskController`, `HealthController`).
+   - Raw WebSocket endpoint `/ws` handled by `MatchHandshakeInterceptor` and `MatchWebSocketHandler`.
+   - `GlobalExceptionHandler` normalizes errors (`ApiException`, `ModerationException` → `422`, `RateLimitException` → `429` + `Retry-After`, validation → `400`).
+2. **Service / Domain Layer (`service/*`)**:
+   - `MatchSimulationScheduler` & `MatchSimulationService`: Continuous T20 match engine.
+   - `MatchStatsService`: Authoritative SQL `GROUP BY` statistics engine.
+   - `MatchWebSocketBroadcaster`: Race-safe replay, buffering, FIFO drain, and gap-healing hub.
+   - `PredictionService`: Row-locked prediction submission and once-only over scoring.
+   - `ChatService` & `ChatRateLimiter`: Rate-limited, moderated, post-commit chat.
+   - `GroqAiService`, `GroqRateLimiter`, `LocalModerationService`, `MatchQueryAiService`: Priority-throttled LLM integration with SQL/template fallbacks.
+3. **Persistence Layer (`repository/*`, `entity/*`)**:
+   - 7 JPA entities backed by Spring Data JPA repositories and Flyway-managed PostgreSQL tables (`ddl-auto: validate`).
 
-## 5. AI Grounding & Async Pipeline
+---
 
-All Groq calls run server-side only (`GROQ_API_KEY` is never exposed to the browser).
+## 4. Authentication & JWT Flow
 
-1. **Async Ball Commentary (`GroqAiService.generateAndPersistCommentaryAsync`)**:
-   - Executes on bounded `@Async("aiTaskExecutor")` pool (2 core, 6 max, 200 queue) **after** DB commit and live WebSocket ball broadcast.
-   - Prompts Groq with exact stored ball facts only (over, batter, bowler, event, runs, extras, wicket, updated score).
-   - Persists `commentary` and `commentary_source` (`GROQ` or `TEMPLATE_FALLBACK`) and pushes a separate `{"type":"commentary","seq":N,...}` event.
-2. **Ask the Match Grounding (`MatchQueryAiService`)**:
-   - Queries `MatchStatsService` (SQL `GROUP BY` on `deliveries`) first for both full match and current innings.
-   - Detects scope (`FULL_MATCH`, `CURRENT_INNINGS`, `INNINGS_1`, `INNINGS_2`) and team/player filters using word-boundary regexes (avoiding substring traps).
-   - Refuses out-of-scope questions (weather, toss, umpire, salary, future predictions, unknown players) with `"I cannot answer that from the available match records."`.
-   - When Groq is enabled, sends pre-computed sorted rankings and `verifiedSqlAnswer`. A deterministic `passesFactCheck(...)` guard verifies the LLM output preserves the exact SQL player name and numeric anchors; if the model hallucinates or contradicts SQL, the backend rejects the LLM wording and returns the verified SQL answer.
-3. **Chat Moderation (`ChatService` + `GroqAiService` + `LocalModerationService`)**:
-   - Enforces sliding-window rate limit (**5 messages / user / 10 seconds** → `HTTP 429` with `Retry-After`).
-   - Runs fast local pattern guard first, then Groq JSON moderation classifier (`{"allowed": bool, "reason": "..."}`) before DB insert.
-   - Abusive messages return `HTTP 422` and are neither persisted nor broadcast.
-   - Groq outages/timeouts fall back safely to `LOCAL_FALLBACK` (or `503` when `MODERATION_FAIL_CLOSED=true`).
-   - Approved messages persist first and broadcast over WebSocket strictly in `afterCommit`.
+```mermaid
+sequenceDiagram
+    actor User
+    participant FE as React AuthContext
+    participant Sec as SecurityConfig / JwtFilter
+    participant Auth as AuthService
+    participant DB as PostgreSQL (users)
 
-## 6. Technical Trade-Offs
+    User->>FE: Submit Signup / Login
+    FE->>Auth: POST /api/auth/signup or /login
+    alt Signup
+        Auth->>DB: Check existsByEmailIgnoreCase
+        Auth->>Auth: BCryptPasswordEncoder(10).encode(password)
+        Auth->>DB: Save User with Role.FAN (always FAN)
+    else Login
+        Auth->>Auth: AuthenticationManager.authenticate()
+        Auth->>DB: Load User by email
+    end
+    Auth->>Auth: JwtService.generateToken(user) [HS256, uid, name, role]
+    Auth-->>FE: 200/201 { token, user }
+    FE->>FE: Store token & user in localStorage
 
-| Decision | Benefit | Trade-Off |
-|---|---|---|
-| Raw Spring WebSocket (`/ws`) over STOMP/SockJS | Matches exact `/ws?matchId=demo&since=<seq>` contract; lower framing overhead and simpler replay | Must implement room routing, heartbeat, and replay/dedup explicitly |
-| Pessimistic row lock on `matches` | Strictly gap-free monotonic `seq` and race-free prediction locking | Single-writer per match (ideal for 1 ball / 3s; shardable per match) |
-| SQL `GROUP BY` on `deliveries` instead of trusting cached columns | Zero drift between live scorecard and Ask the Match | Slightly heavier read query per request (easily cached/materialized at higher scale) |
-| In-memory WS room registry & rate limiter | Simple, zero extra infra for hackathon deployment | Single-node state; requires Redis Pub/Sub & Redis Lua rate limits for multi-instance scale |
-| Graceful grounded fallbacks when `GROQ_API_KEY` is absent | Deterministic testability and outage resilience | Live LLM phrasing requires configuring `GROQ_API_KEY` |
+    Note over FE,Sec: Subsequent Authenticated Requests
+    FE->>Sec: Authorization: Bearer <token>
+    Sec->>Sec: JwtAuthenticationFilter validates HS256 & expiry
+    Sec->>DB: CustomUserDetailsService loads UserPrincipal
+    Sec-->>Auth: SecurityContext populated
+```
 
-## 7. Scaling Plan for 100,000 Concurrent Fans
+- `JwtService` requires a `JWT_SECRET` of at least 32 bytes outside the `test` profile and fails fast on startup if missing.
 
-1. **Decouple Write Path from Fan-Out**:
-   - Keep a single match-writer leader (or Kafka/Redpanda partitioned by `matchId`) committing deliveries to PostgreSQL.
-   - Publish committed ball/chat/leaderboard events to **Redis Streams / Pub-Sub** (or Kafka topic `match-events`).
-2. **Stateless Real-Time Edge Tier**:
-   - Run 20–40 horizontally scaled WebSocket gateway nodes (each holding 2,500–5,000 Netty/Go/Node/Spring WebFlux WS connections behind an L4/L7 ALB with sticky-less upgrade).
-   - Each node maintains an in-memory ring buffer of the last ~500 deliveries per match to serve fast `?since=<seq>` reconnects without hitting PostgreSQL; cold replays older than the buffer hit a PostgreSQL read replica or Redis Stream.
-3. **Database Scaling**:
-   - Primary PostgreSQL for writes (`deliveries`, `predictions`, `chat_messages`); 2–3 read replicas for scorecards, leaderboards, and historical replay.
-   - Partition `deliveries`, `predictions`, and `chat_messages` by `match_id` / time.
-   - Replace per-request `GROUP BY` aggregation with incrementally updated **Redis hashes** or a **materialized summary table** updated synchronously in the writer transaction (preserving the single-source-of-truth invariant).
-   - Use **PgBouncer** transaction pooling in front of PostgreSQL.
-4. **Caching & CDN**:
-   - Serve the Vite static bundle via CDN (Cloudflare/CloudFront).
-   - Cache `GET /api/matches`, `GET /api/matches/{id}/leaderboard`, and `GET /api/matches/{id}` with 1–2s micro-caching + ETag/Redis.
-5. **Distributed Rate Limiting & AI Backpressure**:
-   - Move `ChatRateLimiter` to a Redis sliding-window Lua script so 5 msg/10s holds globally across gateway nodes.
-   - Offload Groq AI commentary & moderation to a dedicated worker queue (SQS/Kafka) with circuit breakers, token budgets, and cached commentary deduplication.
-   - Load-shed non-essential fan chat fan-out (batch chat frames every 200–500ms) during wicket/boundary spikes so `type=ball` always meets the sub-second SLA.
-6. **Observability & SRE**:
-   - Export Prometheus/OpenTelemetry metrics: `ws_connected_clients`, `ball_commit_to_fanout_ms` (p50/p95/p99), `ws_replay_gap_heals_total`, `prediction_lock_conflicts_total`, `groq_latency_ms`, `groq_error_rate`.
-   - Zero-downtime rolling deploys with `SIGTERM` WS drain (clients auto-reconnect with `?since=<lastSeq>`).
+---
+
+## 5. API Request Lifecycle
+
+1. Incoming HTTP request hits `SecurityFilterChain`: CORS headers applied (`CORS_ALLOWED_ORIGINS`), stateless session policy enforced, `JwtAuthenticationFilter` parses `Bearer` token if present.
+2. `@Valid` validates request DTOs (`SignupRequest`, `PredictionRequest`, `ChatRequest`, `AskRequest`); invalid payloads return `HTTP 400 VALIDATION_ERROR`.
+3. Service method executes within `@Transactional` (with `readOnly = true` on read queries and `PESSIMISTIC_WRITE` on match state mutations).
+4. Any WebSocket broadcast or async AI task is deferred via `TransactionSynchronizationManager.registerSynchronization(... afterCommit())` so clients never observe uncommitted data.
+
+---
+
+## 6. PostgreSQL Entity-Relationship Diagram
+
+```mermaid
+erDiagram
+    USERS ||--o{ PREDICTIONS : places
+    USERS ||--o{ CHAT_MESSAGES : sends
+    MATCHES ||--o{ MATCH_PLAYERS : has
+    MATCHES ||--o{ DELIVERIES : records
+    MATCHES ||--o{ PREDICTIONS : receives
+    MATCHES ||--o{ OVER_SCORING_LOG : logs
+    MATCHES ||--o{ CHAT_MESSAGES : hosts
+
+    USERS {
+        bigserial id PK
+        varchar email UK
+        varchar name
+        varchar password_hash
+        varchar role
+        timestamptz created_at
+    }
+    MATCHES {
+        varchar id PK
+        varchar title
+        varchar status
+        int cycle
+        int innings
+        int runs
+        int wickets
+        int legal_balls
+        int last_seq
+        bigint striker_id
+        bigint non_striker_id
+        bigint bowler_id
+    }
+    MATCH_PLAYERS {
+        bigserial id PK
+        varchar match_id FK
+        varchar team_short
+        varchar name
+        varchar player_role
+        int batting_order
+    }
+    DELIVERIES {
+        bigserial id PK
+        varchar match_id FK
+        int seq
+        int cycle
+        int innings
+        int over_number
+        int ball_in_over
+        bigint batter_id
+        bigint bowler_id
+        int runs_off_bat
+        int extra_runs
+        int total_runs
+        varchar extra_type
+        boolean is_legal
+        boolean is_wicket
+        text commentary
+        varchar commentary_source
+    }
+    PREDICTIONS {
+        bigserial id PK
+        varchar match_id FK
+        bigint user_id FK
+        int cycle
+        int innings
+        int over_number
+        varchar bucket
+        int actual_runs
+        int points
+        boolean scored
+    }
+    OVER_SCORING_LOG {
+        bigserial id PK
+        varchar match_id FK
+        int cycle
+        int innings
+        int over_number
+        int actual_runs
+        varchar actual_bucket
+    }
+    CHAT_MESSAGES {
+        bigserial id PK
+        varchar match_id FK
+        bigint user_id FK
+        varchar message
+        varchar moderation_source
+        timestamptz created_at
+    }
+```
+
+---
+
+## 7. Database Tables & Relationships
+
+- **`users`**: Stores `FAN` and env-seeded `ADMIN` accounts.
+- **`matches`**: Tracks live match state (`LIVE`, `INNINGS_BREAK`, `COMPLETED`), `cycle`, `innings`, `last_seq`, and active player pointers.
+- **`match_players`**: 22 players per match (11 per team, ordered by `batting_order`).
+- **`deliveries`**: Immutable append-only ball log with `UNIQUE(match_id, seq)` and `INDEX(match_id, cycle, innings, over_number)`.
+- **`predictions`**: Fan predictions per `(match_id, user_id, cycle, innings, over_number)` with unique constraint preventing duplicate bets.
+- **`over_scoring_log`**: Idempotency table with `UNIQUE(match_id, cycle, innings, over_number)` ensuring each over is scored once.
+- **`chat_messages`**: Persisted fan chat indexed by `(match_id, created_at DESC)`.
+
+---
+
+## 8. Match Simulation Workflow
+
+```mermaid
+stateDiagram-v2
+    [*] --> LIVE : DataSeeder seeds "demo" (Cycle 1, Inn 1)
+    LIVE --> INNINGS_BREAK : 20 overs OR 10 wickets in Inn 1
+    INNINGS_BREAK --> LIVE : Next 3s tick starts Inn 2 (target = runs + 1)
+    LIVE --> COMPLETED : Runs >= target OR 20 overs OR 10 wickets in Inn 2
+    COMPLETED --> LIVE : Next 3s tick increments cycle, resets stats to Inn 1
+```
+
+- `MatchSimulationScheduler.tickDemoMatch()` runs every `3000 ms` (`fixedRateString`) after an `8000 ms` initial delay, guarded by `AtomicBoolean tickInProgress`.
+
+---
+
+## 9. Ball Delivery Lifecycle
+
+1. `MatchSimulationService.recordNextBall("demo")` acquires `PESSIMISTIC_WRITE` on `matches`.
+2. Calls `prepareMatchIfTransitionNeeded(match)` if `INNINGS_BREAK` or `COMPLETED`.
+3. Generates weighted `BallOutcome` via `SecureRandom` (`0`, `1`, `2`, `3`, `4`, `6`, `W`, `WD`, `NB`).
+4. Increments `lastSeq`, updates `runs`, `extras`, `wides`/`noBalls`, `legalBalls` (only on legal balls), batter/bowler stats, strike rotation, and end-of-over bowler rotation.
+5. Saves `Delivery` (`commentarySource = "PENDING"`) and `Match` via `saveAndFlush`.
+6. If 6th legal ball completed the over, calls `predictionService.scoreCompletedOver(...)`.
+7. Registers `TransactionSynchronization.afterCommit()` to broadcast `ball` (and `leaderboard` if scored) and trigger `groqAiService.generateAndPersistCommentaryAsync(matchId, seq)`.
+
+---
+
+## 10. Score Calculation & Persistence
+
+`MatchStatsService` computes all scoreboard, scorecard, and Ask-the-Match statistics directly from `deliveries` scoped to `(matchId, cycle)`:
+- `SUM(runs_off_bat)` for batter runs; `SUM(total_runs)` for innings total & bowler runs conceded.
+- `is_legal = true` increments legal balls and bowler overs; `extra_type = 'NO_BALL'` increments batter balls faced without incrementing legal balls.
+- `wicket_type != 'RUN_OUT'` credits bowler `wickets_taken`; all wickets increment team `wickets_fallen`.
+
+---
+
+## 11. WebSocket Connection Lifecycle
+
+1. Client connects to `/ws?matchId=<id>&since=<seq>`.
+2. `MatchHandshakeInterceptor` extracts `matchId` (default `"demo"`) and `since` (default `0`, clamped `>= 0`).
+3. `MatchWebSocketHandler.afterConnectionEstablished` delegates to `MatchWebSocketBroadcaster.registerAndReplay(session, matchId, since)`.
+4. Client sends `"ping"` every 25s; server responds `{"type":"pong"}`.
+5. On close or transport error, `unregister(session)` cleans up queues and room membership.
+
+---
+
+## 12. Ball Broadcasting Flow
+
+```mermaid
+sequenceDiagram
+    participant Sim as MatchSimulationService
+    participant DB as PostgreSQL
+    participant Broad as MatchWebSocketBroadcaster
+    participant Exec as wsBroadcastExecutor
+    participant WS as Connected Clients
+
+    Sim->>DB: COMMIT Delivery (seq=N)
+    Note over Sim,Broad: TransactionSynchronization.afterCommit()
+    Sim->>Broad: broadcastBall(deliveryDto, matchDto)
+    Broad->>Broad: Enqueue PendingBallEvent(seq=N) into client.inboundBalls
+    Broad->>Exec: scheduleOutboundDrain(client)
+    Exec->>Broad: drainClient(client) [sorted ASC, skip <= lastSentSeq]
+    Broad->>WS: Send {"type":"ball","seq":N,"replayed":false,...}
+```
+
+---
+
+## 13. Client Reconnection Flow
+
+- In `useMatchStream.js`, `socket.onclose` sets `wsStatus = 'reconnecting'` and schedules `connectWs` with exponential backoff: `min(8000, 1000 * 1.5^attempt)` ms.
+- Reconnect URL passes `since=${lastSeqRef.current}` so the server only replays deliveries newer than the last ball the client already rendered.
+
+---
+
+## 14. Missed-Ball Replay & Sequence Recovery
+
+```mermaid
+sequenceDiagram
+    participant Client as Reconnecting Client (?since=10)
+    participant Broad as MatchWebSocketBroadcaster
+    participant DB as PostgreSQL
+
+    Client->>Broad: Connect (/ws?matchId=demo&since=10)
+    Broad->>Broad: Insert into rooms[matchId] with replaying=true
+    Broad->>DB: Query deliveries WHERE seq > 10 (max 200)
+    Note over Broad: Concurrent live ball #13 commits -> queued in inboundBalls
+    Broad->>Client: Send #11, #12 (replayed=true, lastSentSeq=12)
+    Broad->>Broad: Under client.lock: drain liveBuffer sorted ASC
+    Broad->>Broad: Check fillGapIfNeeded(13): seq 13 == lastSentSeq+1
+    Broad->>Client: Send #13 (lastSentSeq=13)
+    Broad->>Broad: Set replaying = false
+```
+
+- If an out-of-order commit ever causes `event.seq > client.lastSentSeq + 1`, `fillGapIfNeeded` queries `deliveries` for `(lastSentSeq, targetSeq)` and transmits the missing rows in ascending `seq` order before sending `targetSeq`.
+
+---
+
+## 15. Prediction Submission & Scoring Workflow
+
+1. **Submission (`POST /api/matches/{id}/predictions`)**:
+   - Acquires `PESSIMISTIC_WRITE` on `matches`.
+   - Rejects if `status != LIVE` (`409 INNINGS_NOT_OPEN`), invalid bucket (`400`), `targetOver < currentOver` or `deliveries` already exist in `targetOver` (`409 OVER_LOCKED`), or duplicate prediction (`409 DUPLICATE_PREDICTION`).
+2. **Scoring (`PredictionService.scoreCompletedOver`)**:
+   - Runs inside `recordNextBall` when `legal && legalBalls % 6 == 0`.
+   - Checks `over_scoring_log` for `(matchId, cycle, innings, overNumber)`.
+   - Sums `total_runs` for the over, maps to bucket (`0-5`, `6-10`, `11+`), awards **10** (exact), **3** (adjacent), or **0** points, and inserts into `over_scoring_log`.
+
+---
+
+## 16. Leaderboard Calculation
+
+- `PredictionService.getLeaderboard(matchId)` aggregates all `scored = true` predictions for `matchId` by `userId`.
+- Sorts entries by `totalPoints DESC`, tie-breaking by `exactHits DESC`, then `predictionsCount ASC`.
+- Calculates `accuracyPercent = round(((exactHits + adjacentHits) * 100.0 / count) * 10.0) / 10.0`.
+- Broadcasts updated leaderboard via WebSocket `type: "leaderboard"` after each scored over.
+
+---
+
+## 17. Fan Chat Workflow
+
+1. Authenticated user sends `POST /api/matches/{id}/chat`.
+2. `ChatRateLimiter` checks sliding 10-second window (max 5 messages → `429` + `Retry-After`).
+3. `GroqAiService.moderateChatMessage` runs `LocalModerationService` regex guard, then Groq moderation (`HIGH` priority). Blocked messages throw `ModerationException` (`HTTP 422`).
+4. Message is saved to `chat_messages` and broadcast via `MatchWebSocketBroadcaster.broadcastChat` in `afterCommit`.
+
+---
+
+## 18. AI Match Centre Architecture
+
+```mermaid
+flowchart TD
+    Q["POST /api/matches/{id}/ask"] --> OOS{"Matches Out-of-Scope<br/>Pattern?"}
+    OOS -->|Yes| Ref["Return Strict Refusal<br/>grounded=false"]
+    OOS -->|No| SQL["MatchStatsService.compute()<br/>SQL GROUP BY on deliveries"]
+    SQL --> Res["MatchQueryAiService.resolveFromSql()<br/>Authoritative VerifiedAnswer"]
+    Res --> GroqCfg{"Groq Configured?"}
+    GroqCfg -->|No| Fallback["Return Verified SQL Answer<br/>aiPowered=false"]
+    GroqCfg -->|Yes| Call["GroqAiService.askGrounded()<br/>HIGH priority + sorted JSON snapshot"]
+    Call --> Check{"passesFactCheck()<br/>Player & numbers match?"}
+    Check -->|Yes| AiResp["Return LLM Answer<br/>grounded=true, aiPowered=true"]
+    Check -->|No / Error / 429| Fallback
+```
+
+---
+
+## 19. AI Prompt, Context Grounding & Fallback
+
+- **Commentary**: `GroqAiService.generateAndPersistCommentaryAsync` (`@Async("aiTaskExecutor")`, `LOW` priority) sends exact ball facts (`overLabel`, `bowlerName`, `batterName`, `eventLabel`, `runsOffBat`, `extraRuns`, `scoreRuns/scoreWickets`) and enforces `<= 22 words`. Fallback: `buildTemplateCommentary(ball)`.
+- **Ask the Match**: `MatchQueryAiService` builds a JSON snapshot containing `verifiedSqlAnswer`, `topScorerFullMatch`, `topScorerCurrentInnings`, `topWicketTakerFullMatch`, `fullMatchBattingRanked`, `currentInningsBattingRanked`, and `recentBalls`. `passesFactCheck` ensures every required anchor token (player name, exact run/wicket count) is preserved in Groq's response.
+- **Moderation**: `LocalModerationService` always runs first; Groq moderation (`temperature = 0.0`, JSON output) runs second. If Groq is unavailable/rate-limited, `MODERATION_FAIL_CLOSED=false` falls back to `LOCAL_FALLBACK`.
+
+---
+
+## 20. Threading & Asynchronous Processing
+
+- **Tomcat HTTP Pool**: `max: 25`, `min-spare: 2`, `max-connections: 200` (tuned for 512 MiB container).
+- **Scheduler Pool**: Single-threaded (`spring.task.scheduling.pool.size: 1`) running `MatchSimulationScheduler` every 3s.
+- **`aiTaskExecutor`**: `core=1, max=2, queue=50`, drops excess low-priority commentary tasks when saturated.
+- **`wsBroadcastExecutor`**: `core=2, max=4, queue=200`, drains per-client WebSocket queues concurrently.
+
+---
+
+## 21. Concurrency & Duplicate Event Protection
+
+- **Database Row Locking**: `MatchRepository.findByIdForUpdate` (`PESSIMISTIC_WRITE`) serializes concurrent `recordNextBall` and `placePrediction` calls on the same match.
+- **Unique Constraints**: `uq_deliveries_match_seq`, `uq_predictions_user_over`, `uq_over_scoring_log` enforce uniqueness at the PostgreSQL level.
+- **In-Memory Deduplication**: `GroqAiService.processedCommentaryKeys` (bounded `LinkedHashMap` of 500 keys) + DB `commentarySource != 'PENDING'` check prevent duplicate commentary calls; `useMatchStream.js` `seenSeqsRef` prevents duplicate UI balls.
+
+---
+
+## 22. Security Architecture
+
+- **Password Hashing**: `BCryptPasswordEncoder(10)`.
+- **JWT**: HS256 (`jjwt 0.12.6`), `uid`, `name`, `role` claims, 24h default expiration.
+- **RBAC**: Public `signup` is hardcoded to `Role.FAN`; `POST /api/matches/{id}/simulate` requires `hasRole('ADMIN')`.
+- **Rate Limiting**: `ChatRateLimiter` (5/10s per user) and `GroqRateLimiter` (shared RPM window + `Retry-After` cooldowns).
+
+---
+
+## 23. CORS & Production Configuration
+
+- `SecurityConfig.corsConfigurationSource()` and `WebSocketConfig.registerWebSocketHandlers()` both read `CORS_ALLOWED_ORIGINS`, strip trailing slashes, and allow only configured origins (plus `ExposedHeaders("Retry-After")`).
+- Production environment uses `application.yml` with `ddl-auto: validate`, `open-in-view: false`, and HikariCP `maximum-pool-size: 5`.
+
+---
+
+## 24. Deployment Architecture
+
+- **Vercel (Frontend)**: Serves the Vite-built React SPA (`frontend/vercel.json` rewrites all routes to `/index.html` with immutable `/assets/*` caching).
+- **Render (Backend)**: `backend/Dockerfile` builds with `maven:3.9-eclipse-temurin-22`, extracts flat JARs (`-Djarmode=tools`), and runs on `eclipse-temurin:22-jre-alpine` under non-root `appuser` with `-XX:+UseSerialGC -Xmx160m`.
+- **Neon (Database)**: Managed serverless PostgreSQL connected via SSL JDBC.
+
+---
+
+## 25. Performance & Reliability Decisions
+
+- **Memory Cap**: Explicit `-Xmx160m`, `-XX:MaxMetaspaceSize=112m`, lazy `HttpClient` initialization in `GroqAiService`, and bounded replay (`MAX_REPLAY_BALLS = 200`) keep RSS well within Render's 512 MiB limit.
+- **Slow Consumer Protection**: `MatchWebSocketBroadcaster` disconnects clients whose outbound ball queue reaches 200 or generic queue reaches 100.
+
+---
+
+## 26. Known Limitations & Future Scaling Trade-Offs
+
+- **Current Limitation (Single-Instance State)**: `MatchWebSocketBroadcaster` rooms and `ChatRateLimiter` windows live in local JVM memory.
+- **Future Scaling Path (Not Yet Implemented)**: To scale horizontally across multiple backend replicas, WebSocket fan-out would move to an external pub/sub broker (e.g., Redis Pub/Sub) and `ChatRateLimiter` to a shared Redis counter, while keeping PostgreSQL `deliveries` as the authoritative replay store.
