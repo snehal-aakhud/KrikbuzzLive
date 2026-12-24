@@ -89,6 +89,7 @@ public class AppProperties {
     public static class Simulator {
         private boolean enabled = true;
         private long intervalMs = 3000L;
+        private long initialDelayMs = 8000L;
         private String defaultMatchId = "demo";
         private int oversLimit = 20;
 
@@ -96,6 +97,8 @@ public class AppProperties {
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
         public long getIntervalMs() { return intervalMs; }
         public void setIntervalMs(long intervalMs) { this.intervalMs = intervalMs; }
+        public long getInitialDelayMs() { return initialDelayMs; }
+        public void setInitialDelayMs(long initialDelayMs) { this.initialDelayMs = initialDelayMs; }
         public String getDefaultMatchId() { return defaultMatchId; }
         public void setDefaultMatchId(String defaultMatchId) { this.defaultMatchId = defaultMatchId; }
         public int getOversLimit() { return oversLimit; }

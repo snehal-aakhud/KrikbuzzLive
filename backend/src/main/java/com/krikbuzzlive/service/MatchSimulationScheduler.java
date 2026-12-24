@@ -27,7 +27,7 @@ public class MatchSimulationScheduler {
         this.appProperties = appProperties;
     }
 
-    @Scheduled(fixedRateString = "${app.simulator.interval-ms:3000}", initialDelay = 2000)
+    @Scheduled(fixedRateString = "${app.simulator.interval-ms:3000}", initialDelayString = "${app.simulator.initial-delay-ms:8000}")
     public void tickDemoMatch() {
         if (!appProperties.getSimulator().isEnabled()) {
             return;

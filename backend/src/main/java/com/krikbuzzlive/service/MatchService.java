@@ -12,11 +12,15 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
 @Service
 public class MatchService {
+
+    private static final int MAX_BALLS_PAGE = 200;
 
     private final MatchRepository matchRepository;
     private final MatchPlayerRepository playerRepository;
@@ -110,10 +114,16 @@ public class MatchService {
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "MATCH_NOT_FOUND", "Match not found: " + matchId));
 
         int safeSince = Math.max(0, since);
-        List<DeliveryDto> balls = deliveryRepository.findByMatchIdAndSeqGreaterThanOrderBySeqAsc(matchId, safeSince)
+        // Fetch newest-first bounded page so since=0 on a long-running match never loads
+        // the entire history into heap, then return in ascending seq order.
+        List<DeliveryDto> balls = new ArrayList<>(
+            deliveryRepository.findByMatchIdAndSeqGreaterThanOrderBySeqDesc(
+                matchId, safeSince, PageRequest.of(0, MAX_BALLS_PAGE))
             .stream()
             .map(DeliveryDto::from)
-            .toList();
+            .toList()
+        );
+        Collections.reverse(balls);
 
         return new BallsResponseDto(matchId, safeSince, match.getLastSeq(), balls, MatchSummaryDto.from(match));
     }

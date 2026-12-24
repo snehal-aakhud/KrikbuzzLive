@@ -10,6 +10,7 @@ import com.krikbuzzlive.repository.DeliveryRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -35,6 +36,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MatchWebSocketBroadcaster {
 
     private static final Logger log = LoggerFactory.getLogger(MatchWebSocketBroadcaster.class);
+    private static final int MAX_REPLAY_BALLS = 200;
+    private static final int MAX_CLIENT_QUEUE_SIZE = 200;
+    private static final int MAX_CLIENT_GENERIC_QUEUE_SIZE = 100;
 
     private final ObjectMapper objectMapper;
     private final DeliveryRepository deliveryRepository;
@@ -63,7 +67,13 @@ public class MatchWebSocketBroadcaster {
         rooms.computeIfAbsent(matchId, k -> new CopyOnWriteArraySet<>()).add(client);
 
         try {
-            List<Delivery> missed = deliveryRepository.findByMatchIdAndSeqGreaterThanOrderBySeqAsc(matchId, safeSince);
+            // Bound replay to the most recent MAX_REPLAY_BALLS deliveries so a client connecting
+            // with since=0 on a long-running match cannot spike JVM heap usage.
+            List<Delivery> missed = new ArrayList<>(
+                deliveryRepository.findByMatchIdAndSeqGreaterThanOrderBySeqDesc(
+                    matchId, safeSince, PageRequest.of(0, MAX_REPLAY_BALLS))
+            );
+            Collections.reverse(missed);
 
             synchronized (client.lock) {
                 for (Delivery delivery : missed) {
@@ -106,6 +116,11 @@ public class MatchWebSocketBroadcaster {
         if (rawSession == null) return;
         ClientSession client = sessionsById.remove(rawSession.getId());
         if (client != null) {
+            client.inboundBalls.clear();
+            client.inboundGeneric.clear();
+            synchronized (client.lock) {
+                client.liveBuffer.clear();
+            }
             CopyOnWriteArraySet<ClientSession> room = rooms.get(client.matchId);
             if (room != null) {
                 room.remove(client);
@@ -127,6 +142,11 @@ public class MatchWebSocketBroadcaster {
         for (ClientSession client : room) {
             if (!client.session.isOpen()) {
                 unregister(client.session);
+                continue;
+            }
+            if (client.inboundBalls.size() >= MAX_CLIENT_QUEUE_SIZE) {
+                log.debug("Disconnecting slow WS client {} (ball queue full)", client.id);
+                closeAndUnregister(client);
                 continue;
             }
             client.inboundBalls.add(new PendingBallEvent(seq, json));
@@ -178,6 +198,11 @@ public class MatchWebSocketBroadcaster {
                 unregister(client.session);
                 continue;
             }
+            if (client.inboundGeneric.size() >= MAX_CLIENT_GENERIC_QUEUE_SIZE) {
+                log.debug("Disconnecting slow WS client {} (generic queue full)", client.id);
+                closeAndUnregister(client);
+                continue;
+            }
             client.inboundGeneric.add(json);
             scheduleOutboundDrain(client);
         }
@@ -199,7 +224,9 @@ public class MatchWebSocketBroadcaster {
                         // Move balls into liveBuffer so replay phase drains them cleanly in order.
                         PendingBallEvent ball;
                         while ((ball = client.inboundBalls.poll()) != null) {
-                            client.liveBuffer.add(ball);
+                            if (client.liveBuffer.size() < MAX_CLIENT_QUEUE_SIZE) {
+                                client.liveBuffer.add(ball);
+                            }
                         }
                         break;
                     }
@@ -258,12 +285,9 @@ public class MatchWebSocketBroadcaster {
         if (targetSeq <= client.lastSentSeq + 1) {
             return true;
         }
-        List<Delivery> gap = deliveryRepository.findByMatchIdAndSeqGreaterThanOrderBySeqAsc(
-            client.matchId, client.lastSentSeq);
+        List<Delivery> gap = deliveryRepository.findByMatchIdAndSeqGreaterThanAndSeqLessThanOrderBySeqAsc(
+            client.matchId, client.lastSentSeq, targetSeq, PageRequest.of(0, MAX_REPLAY_BALLS));
         for (Delivery d : gap) {
-            if (d.getSeq() >= targetSeq) {
-                break;
-            }
             if (d.getSeq() > client.lastSentSeq) {
                 String gapJson = serializeBallEvent(DeliveryDto.from(d), null, true);
                 if (!sendRaw(client, gapJson)) {
@@ -273,6 +297,15 @@ public class MatchWebSocketBroadcaster {
             }
         }
         return true;
+    }
+
+    private void closeAndUnregister(ClientSession client) {
+        try {
+            if (client.session.isOpen()) {
+                client.session.close();
+            }
+        } catch (IOException ignored) {}
+        unregister(client.session);
     }
 
     private String serializeBallEvent(DeliveryDto ball, MatchSummaryDto match, boolean replayed) {

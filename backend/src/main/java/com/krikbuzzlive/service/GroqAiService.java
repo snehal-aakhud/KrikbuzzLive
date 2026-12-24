@@ -32,7 +32,7 @@ public class GroqAiService {
 
     private final AppProperties appProperties;
     private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
+    private volatile HttpClient httpClient;
     private final DeliveryRepository deliveryRepository;
     private final MatchWebSocketBroadcaster broadcaster;
     private final LocalModerationService localModerationService;
@@ -108,9 +108,26 @@ public class GroqAiService {
         this.rateLimiter = rateLimiter;
         this.clockMs = clockMs;
         this.sleeper = sleeper;
-        this.httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofMillis(Math.max(1000, appProperties.getGroq().getTimeoutMs())))
-            .build();
+    }
+
+    /**
+     * Lazily constructs the JDK HttpClient only when Groq is actually configured and called,
+     * avoiding selector-thread and TLS buffer allocations when AI is disabled or idle.
+     */
+    private HttpClient getHttpClient() {
+        HttpClient client = this.httpClient;
+        if (client == null) {
+            synchronized (this) {
+                client = this.httpClient;
+                if (client == null) {
+                    client = HttpClient.newBuilder()
+                        .connectTimeout(Duration.ofMillis(Math.max(1000, appProperties.getGroq().getTimeoutMs())))
+                        .build();
+                    this.httpClient = client;
+                }
+            }
+        }
+        return client;
     }
 
     public boolean isConfigured() {
@@ -328,7 +345,7 @@ public class GroqAiService {
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
 
-                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> resp = getHttpClient().send(req, HttpResponse.BodyHandlers.ofString());
                 int status = resp.statusCode();
 
                 if (status == 429) {

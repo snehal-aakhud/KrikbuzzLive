@@ -29,6 +29,7 @@ public class WebSocketConfig implements WebSocketConfigurer {
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         String[] origins = java.util.Arrays.stream(appProperties.getCors().getAllowedOrigins().split(","))
             .map(String::trim)
+            .map(s -> s.replaceAll("/+$", ""))
             .filter(s -> !s.isEmpty())
             .toArray(String[]::new);
         registry.addHandler(matchWebSocketHandler, "/ws")

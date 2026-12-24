@@ -11,6 +11,8 @@ import java.util.Optional;
 
 public interface DeliveryRepository extends JpaRepository<Delivery, Long> {
     List<Delivery> findByMatchIdAndSeqGreaterThanOrderBySeqAsc(String matchId, int sinceSeq);
+    List<Delivery> findByMatchIdAndSeqGreaterThanOrderBySeqDesc(String matchId, int sinceSeq, Pageable pageable);
+    List<Delivery> findByMatchIdAndSeqGreaterThanAndSeqLessThanOrderBySeqAsc(String matchId, int sinceSeq, int beforeSeq, Pageable pageable);
     List<Delivery> findByMatchIdOrderBySeqDesc(String matchId, Pageable pageable);
     List<Delivery> findByMatchIdAndCycleAndInningsAndOverNumberOrderBySeqAsc(String matchId, int cycle, int innings, int overNumber);
     List<Delivery> findByMatchIdAndCycleAndInningsOrderBySeqAsc(String matchId, int cycle, int innings);
