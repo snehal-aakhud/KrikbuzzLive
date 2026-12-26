@@ -33,6 +33,12 @@ public class MatchQueryAiService {
 
     private static final Pattern PAT_TOP_SCORER = Pattern.compile("\\b(top\\s+scorer|highest\\s+scorer|most\\s+runs|leading\\s+scorer|leading\\s+run|best\\s+batter|best\\s+batsman|top\\s+batter|top\\s+batsman|highest\\s+run|orange\\s+cap)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern PAT_TOP_BOWLER = Pattern.compile("\\b(wicket\\s+taker|most\\s+wickets|leading\\s+bowler|best\\s+bowler|top\\s+bowler|leading\\s+wicket|highest\\s+wicket|purple\\s+cap)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_DOMINANCE = Pattern.compile("\\b(dominat(?:ing|e|es)|momentum|upper\\s+hand|in\\s+control|who\\s+is\\s+(?:ahead|leading|winning|stronger)|advantage)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_TURNING_POINT = Pattern.compile("\\b(turning\\s+point|key\\s+(?:moment|factor|turning)|game\\s+changer|decisive|crucial)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_BATTING_PERF = Pattern.compile("\\b(batting\\s+performance|analys[ei]\\s+(?:the\\s+)?(?:current\\s+)?batting|analyz[ei]\\s+(?:the\\s+)?(?:current\\s+)?batting|how\\s+is\\s+(?:the\\s+)?batting)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_BOWLING_PERF = Pattern.compile("\\b(bowling\\s+performance|analys[ei]\\s+(?:the\\s+)?(?:current\\s+)?bowling|analyz[ei]\\s+(?:the\\s+)?(?:current\\s+)?bowling|how\\s+is\\s+(?:the\\s+)?bowling)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_REQUIRED_RUN_RATE = Pattern.compile("\\b(required\\s+run\\s+rate|rrr|asking\\s+rate|needed\\s+run\\s+rate)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAT_RUNS_NEEDED = Pattern.compile("\\b(runs?\\s+(?:are\\s+)?(?:needed|required)(?:\\s+to\\s+win)?|how\\s+many\\s+(?:more\\s+)?runs?\\s+(?:to\\s+win|needed|required)|need(?:ed)?\\s+to\\s+win)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern PAT_RUN_RATE = Pattern.compile("\\b(run\\s+rate|crr|rr)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern PAT_EXTRAS = Pattern.compile("\\b(extras?|wides?|no[\\s-]?balls?)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern PAT_BOUNDARIES = Pattern.compile("\\b(boundar(?:y|ies)|fours?|4s|sixes?|6s)\\b", Pattern.CASE_INSENSITIVE);
@@ -213,6 +219,26 @@ public class MatchQueryAiService {
     ) {
         QueryScope scope = detectScope(question);
         String teamFilter = detectTeamFilter(question, match);
+
+        // 0. Match dominance / momentum, turning point, batting/bowling performance, RRR & runs needed
+        if (PAT_DOMINANCE.matcher(question).find()) {
+            return answerDominance(match, stats);
+        }
+        if (PAT_TURNING_POINT.matcher(question).find()) {
+            return answerTurningPoint(match, stats, recentDeliveries);
+        }
+        if (PAT_BATTING_PERF.matcher(question).find()) {
+            return answerBattingPerformance(match, stats);
+        }
+        if (PAT_BOWLING_PERF.matcher(question).find()) {
+            return answerBowlingPerformance(match, stats);
+        }
+        if (PAT_REQUIRED_RUN_RATE.matcher(question).find()) {
+            return answerRequiredRunRate(match, stats);
+        }
+        if (PAT_RUNS_NEEDED.matcher(question).find()) {
+            return answerRunsNeeded(match, stats);
+        }
 
         // 1. Top scorer (respects full match vs specific/current innings and optional team filter)
         if (PAT_TOP_SCORER.matcher(question).find()) {
@@ -631,6 +657,251 @@ public class MatchQueryAiService {
         return VerifiedAnswer.grounded(sb.toString(), cur.battingTeam(), cur.totalRuns() + "/" + cur.wicketsFallen());
     }
 
+    private VerifiedAnswer answerDominance(Match match, MatchStatsService.MatchStatsSnapshot stats) {
+        if (stats.fullMatchSummary().legalBalls() == 0 && stats.fullMatchSummary().totalRuns() == 0) {
+            return VerifiedAnswer.grounded(
+                String.format("No deliveries have been bowled yet between %s and %s, so neither side is dominating yet.",
+                    match.getTeamAShort(), match.getTeamBShort()),
+                match.getTeamAShort(), match.getTeamBShort()
+            );
+        }
+
+        MatchStatsService.InningsSummary cur = stats.currentInningsSummary();
+        int wicketsRemaining = Math.max(0, 10 - cur.wicketsFallen());
+        int ballsRemaining = Math.max(0, match.getOversLimit() * 6 - cur.legalBalls());
+        String scoreToken = cur.totalRuns() + "/" + cur.wicketsFallen();
+
+        if ("COMPLETED".equalsIgnoreCase(match.getStatus()) && match.getResultText() != null && !match.getResultText().isBlank()) {
+            return VerifiedAnswer.grounded(
+                String.format("Match completed: %s. Final current-innings score: %s %s in %s overs.",
+                    match.getResultText(), cur.battingTeam(), scoreToken, cur.overs()),
+                cur.battingTeam(), scoreToken
+            );
+        }
+
+        List<MatchStatsService.BatterAgg> curBatters = stats.currentInningsBattingRanked();
+        List<MatchStatsService.BowlerAgg> curBowlers = stats.currentInningsBowlingRanked();
+        String topBatNote = (!curBatters.isEmpty() && curBatters.get(0).runs() > 0)
+            ? String.format(" Top batter: %s (%d off %db).", curBatters.get(0).name(), curBatters.get(0).runs(), curBatters.get(0).balls())
+            : "";
+        String topBowlNote = (!curBowlers.isEmpty() && curBowlers.get(0).wicketsTaken() > 0)
+            ? String.format(" Top bowler: %s (%d/%d).", curBowlers.get(0).name(), curBowlers.get(0).wicketsTaken(), curBowlers.get(0).runsConceded())
+            : "";
+
+        if (cur.innings() == 2 && match.getTargetRuns() != null) {
+            int runsNeeded = Math.max(0, match.getTargetRuns() - cur.totalRuns());
+            if (runsNeeded == 0) {
+                return VerifiedAnswer.grounded(
+                    String.format("%s is dominating and has reached the target of %d at %s in %s overs (%d wickets in hand).",
+                        cur.battingTeam(), match.getTargetRuns(), scoreToken, cur.overs(), wicketsRemaining),
+                    cur.battingTeam(), scoreToken
+                );
+            }
+            if (ballsRemaining == 0) {
+                return VerifiedAnswer.grounded(
+                    String.format("%s is in control as %s finished at %s in %s overs, %d runs short of the %d target.",
+                        cur.bowlingTeam(), cur.battingTeam(), scoreToken, cur.overs(), runsNeeded, match.getTargetRuns()),
+                    cur.battingTeam(), scoreToken
+                );
+            }
+            double rrr = computeRequiredRunRate(runsNeeded, ballsRemaining);
+            double crr = cur.runRate();
+            String assessment;
+            if (wicketsRemaining <= 3 || rrr - crr > 2.5) {
+                assessment = cur.bowlingTeam() + " currently holds the upper hand";
+            } else if (crr >= rrr && wicketsRemaining >= 5) {
+                assessment = cur.battingTeam() + " is currently dominating the chase";
+            } else {
+                assessment = "The match is evenly poised";
+            }
+            String msg = String.format(
+                "%s: %s is %s in %s overs chasing %d (%d needed off %d balls; CRR %.2f vs RRR %.2f, %d wickets in hand).%s%s",
+                assessment, cur.battingTeam(), scoreToken, cur.overs(), match.getTargetRuns(),
+                runsNeeded, ballsRemaining, crr, rrr, wicketsRemaining, topBatNote, topBowlNote
+            );
+            return VerifiedAnswer.grounded(msg, cur.battingTeam(), scoreToken);
+        }
+
+        // Innings 1 assessment
+        String assessment;
+        if (cur.legalBalls() < 12 && cur.wicketsFallen() == 0 && cur.totalRuns() < 15) {
+            assessment = "It is still early in innings 1 with no clear dominance yet";
+        } else if (cur.wicketsFallen() >= 4 || (cur.wicketsFallen() >= 3 && cur.runRate() < 7.0)) {
+            assessment = cur.bowlingTeam() + " currently holds the upper hand with key wickets";
+        } else if (cur.runRate() >= 8.5 && cur.wicketsFallen() <= 3) {
+            assessment = cur.battingTeam() + " is currently dominating with a strong scoring rate";
+        } else {
+            assessment = "Innings 1 is evenly balanced";
+        }
+        String msg = String.format(
+            "%s: %s is %s in %s overs (RR %.2f, %d wickets remaining).%s%s",
+            assessment, cur.battingTeam(), scoreToken, cur.overs(), cur.runRate(), wicketsRemaining, topBatNote, topBowlNote
+        );
+        return VerifiedAnswer.grounded(msg, cur.battingTeam(), scoreToken);
+    }
+
+    private VerifiedAnswer answerRequiredRunRate(Match match, MatchStatsService.MatchStatsSnapshot stats) {
+        MatchStatsService.InningsSummary cur = stats.currentInningsSummary();
+        if (cur.innings() < 2 || match.getTargetRuns() == null) {
+            return VerifiedAnswer.grounded(
+                String.format("Required run rate is not applicable yet because %s is batting in innings 1 and no target has been set (current RR %.2f).",
+                    cur.battingTeam(), cur.runRate()),
+                cur.battingTeam()
+            );
+        }
+        int runsNeeded = Math.max(0, match.getTargetRuns() - cur.totalRuns());
+        int ballsRemaining = Math.max(0, match.getOversLimit() * 6 - cur.legalBalls());
+        if (runsNeeded == 0) {
+            return VerifiedAnswer.grounded(
+                String.format("%s (%d/%d) has already reached the target of %d.",
+                    cur.battingTeam(), cur.totalRuns(), cur.wicketsFallen(), match.getTargetRuns()),
+                cur.battingTeam(), String.valueOf(match.getTargetRuns())
+            );
+        }
+        if (ballsRemaining == 0) {
+            return VerifiedAnswer.grounded(
+                String.format("No balls remain in innings 2; %s (%d/%d) needed %d more runs to reach the target of %d.",
+                    cur.battingTeam(), cur.totalRuns(), cur.wicketsFallen(), runsNeeded, match.getTargetRuns()),
+                cur.battingTeam(), String.valueOf(runsNeeded)
+            );
+        }
+        double rrr = computeRequiredRunRate(runsNeeded, ballsRemaining);
+        String rrrStr = String.format(Locale.US, "%.2f", rrr);
+        return VerifiedAnswer.grounded(
+            String.format("Required run rate for %s is %s runs per over (%d runs needed off %d balls to reach %d; current RR is %.2f).",
+                cur.battingTeam(), rrrStr, runsNeeded, ballsRemaining, match.getTargetRuns(), cur.runRate()),
+            rrrStr, String.valueOf(runsNeeded), cur.battingTeam()
+        );
+    }
+
+    private VerifiedAnswer answerRunsNeeded(Match match, MatchStatsService.MatchStatsSnapshot stats) {
+        MatchStatsService.InningsSummary cur = stats.currentInningsSummary();
+        if (cur.innings() < 2 || match.getTargetRuns() == null) {
+            return VerifiedAnswer.grounded(
+                String.format("No target has been set yet because the match is in innings 1 (%s is %d/%d in %s overs).",
+                    cur.battingTeam(), cur.totalRuns(), cur.wicketsFallen(), cur.overs()),
+                cur.battingTeam()
+            );
+        }
+        int runsNeeded = Math.max(0, match.getTargetRuns() - cur.totalRuns());
+        int ballsRemaining = Math.max(0, match.getOversLimit() * 6 - cur.legalBalls());
+        if (runsNeeded == 0) {
+            return VerifiedAnswer.grounded(
+                String.format("%s has already reached the target of %d (%d/%d in %s overs).",
+                    cur.battingTeam(), match.getTargetRuns(), cur.totalRuns(), cur.wicketsFallen(), cur.overs()),
+                cur.battingTeam(), String.valueOf(match.getTargetRuns())
+            );
+        }
+        return VerifiedAnswer.grounded(
+            String.format("%s needs %d more run%s off %d remaining ball%s to reach the target of %d (currently %d/%d in %s overs).",
+                cur.battingTeam(), runsNeeded, runsNeeded == 1 ? "" : "s",
+                ballsRemaining, ballsRemaining == 1 ? "" : "s",
+                match.getTargetRuns(), cur.totalRuns(), cur.wicketsFallen(), cur.overs()),
+            cur.battingTeam(), String.valueOf(runsNeeded)
+        );
+    }
+
+    private VerifiedAnswer answerTurningPoint(Match match, MatchStatsService.MatchStatsSnapshot stats, List<Delivery> recentDeliveries) {
+        if (stats.fullMatchSummary().legalBalls() == 0 && stats.fullMatchSummary().totalRuns() == 0) {
+            return VerifiedAnswer.grounded(
+                "No deliveries have been bowled yet, so no turning point has occurred.",
+                match.getTeamAShort()
+            );
+        }
+        MatchStatsService.InningsSummary cur = stats.currentInningsSummary();
+        String scoreToken = cur.totalRuns() + "/" + cur.wicketsFallen();
+        int wicketsRemaining = Math.max(0, 10 - cur.wicketsFallen());
+        int ballsRemaining = Math.max(0, match.getOversLimit() * 6 - cur.legalBalls());
+
+        StringBuilder sb = new StringBuilder();
+        if (cur.innings() == 2 && match.getTargetRuns() != null) {
+            int runsNeeded = Math.max(0, match.getTargetRuns() - cur.totalRuns());
+            double rrr = ballsRemaining > 0 ? computeRequiredRunRate(runsNeeded, ballsRemaining) : 0.0;
+            sb.append(String.format(
+                "With %s at %s (%s overs) needing %d runs off %d balls (CRR %.2f, RRR %.2f, %d wickets left), ",
+                cur.battingTeam(), scoreToken, cur.overs(), runsNeeded, ballsRemaining, cur.runRate(), rrr, wicketsRemaining
+            ));
+            if (wicketsRemaining <= 3) {
+                sb.append("breaking through the remaining lower order or surviving the next few overs is the key turning point.");
+            } else if (rrr > cur.runRate() + 1.5) {
+                sb.append("accelerating the scoring rate without losing wickets is the key turning point.");
+            } else {
+                sb.append("a quick cluster of wickets by " + cur.bowlingTeam() + " or sustaining the current partnership (" + match.getPartnershipRuns() + " runs) could decide the chase.");
+            }
+        } else {
+            sb.append(String.format(
+                "In innings 1, %s is %s in %s overs (RR %.2f) with a current partnership of %d runs off %d balls. ",
+                cur.battingTeam(), scoreToken, cur.overs(), cur.runRate(), match.getPartnershipRuns(), match.getPartnershipBalls()
+            ));
+            List<MatchStatsService.WicketRecord> wickets = stats.wicketsForInnings(cur.innings());
+            if (!wickets.isEmpty()) {
+                MatchStatsService.WicketRecord latestWicket = wickets.get(wickets.size() - 1);
+                sb.append(String.format("Latest breakthrough: %s (%s, %s); further wickets or death-over acceleration will be decisive.",
+                    latestWicket.dismissedPlayer(), latestWicket.wicketType(), latestWicket.overLabel()));
+            } else {
+                sb.append("An early breakthrough for " + cur.bowlingTeam() + " or a strong platform from the openers will be decisive.");
+            }
+        }
+        return VerifiedAnswer.grounded(sb.toString(), cur.battingTeam(), scoreToken);
+    }
+
+    private VerifiedAnswer answerBattingPerformance(Match match, MatchStatsService.MatchStatsSnapshot stats) {
+        MatchStatsService.InningsSummary cur = stats.currentInningsSummary();
+        String scoreToken = cur.totalRuns() + "/" + cur.wicketsFallen();
+        if (cur.legalBalls() == 0 && cur.totalRuns() == 0) {
+            return VerifiedAnswer.grounded(
+                String.format("%s has not faced any deliveries yet in innings %d.", cur.battingTeam(), cur.innings()),
+                cur.battingTeam()
+            );
+        }
+        List<MatchStatsService.BatterAgg> ranked = stats.currentInningsBattingRanked();
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(
+            "%s is %s in %s overs (RR %.2f, %d fours, %d sixes; current partnership %d off %db).",
+            cur.battingTeam(), scoreToken, cur.overs(), cur.runRate(), cur.fours(), cur.sixes(),
+            match.getPartnershipRuns(), match.getPartnershipBalls()
+        ));
+        if (!ranked.isEmpty()) {
+            MatchStatsService.BatterAgg b1 = ranked.get(0);
+            sb.append(String.format(" Leading batter: %s %d (%db, SR %.2f).", b1.name(), b1.runs(), b1.balls(), b1.strikeRate()));
+            if (ranked.size() > 1 && ranked.get(1).runs() > 0) {
+                MatchStatsService.BatterAgg b2 = ranked.get(1);
+                sb.append(String.format(" Next: %s %d (%db).", b2.name(), b2.runs(), b2.balls()));
+            }
+        }
+        return VerifiedAnswer.grounded(sb.toString(), cur.battingTeam(), scoreToken);
+    }
+
+    private VerifiedAnswer answerBowlingPerformance(Match match, MatchStatsService.MatchStatsSnapshot stats) {
+        MatchStatsService.InningsSummary cur = stats.currentInningsSummary();
+        if (cur.legalBalls() == 0 && cur.totalRuns() == 0) {
+            return VerifiedAnswer.grounded(
+                String.format("%s has not bowled any deliveries yet in innings %d.", cur.bowlingTeam(), cur.innings()),
+                cur.bowlingTeam()
+            );
+        }
+        List<MatchStatsService.BowlerAgg> ranked = stats.currentInningsBowlingRanked();
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(
+            "%s has conceded %d runs in %s overs (economy %.2f) and taken %d bowler wicket%s (%d extras).",
+            cur.bowlingTeam(), cur.totalRuns(), cur.overs(), cur.runRate(), cur.bowlerWickets(),
+            cur.bowlerWickets() == 1 ? "" : "s", cur.extras()
+        ));
+        if (!ranked.isEmpty()) {
+            MatchStatsService.BowlerAgg b1 = ranked.get(0);
+            sb.append(String.format(" Top bowler: %s (%d/%d in %s ov, econ %.2f).",
+                b1.name(), b1.wicketsTaken(), b1.runsConceded(), b1.oversBowled(), b1.economy()));
+        }
+        return VerifiedAnswer.grounded(sb.toString(), cur.bowlingTeam(), String.valueOf(cur.totalRuns()));
+    }
+
+    private static double computeRequiredRunRate(int runsNeeded, int ballsRemaining) {
+        if (ballsRemaining <= 0) {
+            return 0.0;
+        }
+        return Math.round((runsNeeded / (ballsRemaining / 6.0)) * 100.0) / 100.0;
+    }
+
     private MatchStatsService.InningsSummary summaryForScope(Match match, MatchStatsService.MatchStatsSnapshot stats, QueryScope scope) {
         return switch (scope) {
             case INNINGS_1 -> stats.inningsSummaries().get(1);
@@ -651,8 +922,24 @@ public class MatchQueryAiService {
         m.put("title", match.getTitle());
         m.put("venue", match.getVenue());
         m.put("format", match.getFormat());
+        m.put("status", match.getStatus());
+        m.put("oversLimit", match.getOversLimit());
         m.put("currentInnings", match.getInnings());
         m.put("targetRuns", match.getTargetRuns());
+        if (match.getResultText() != null && !match.getResultText().isBlank()) {
+            m.put("resultText", match.getResultText());
+        }
+        MatchStatsService.InningsSummary cur = stats.currentInningsSummary();
+        m.put("wicketsRemaining", Math.max(0, 10 - cur.wicketsFallen()));
+        int ballsRemaining = Math.max(0, match.getOversLimit() * 6 - cur.legalBalls());
+        m.put("ballsRemaining", ballsRemaining);
+        if (match.getInnings() == 2 && match.getTargetRuns() != null) {
+            int runsNeeded = Math.max(0, match.getTargetRuns() - cur.totalRuns());
+            m.put("runsNeededToWin", runsNeeded);
+            if (ballsRemaining > 0) {
+                m.put("requiredRunRate", computeRequiredRunRate(runsNeeded, ballsRemaining));
+            }
+        }
 
         // Pre-computed authoritative answer so LLM never misreads unsorted arrays
         if (verified.grounded()) {

@@ -390,4 +390,94 @@ class AskTheMatchAuditIntegrationTest {
         assertTrue(resp.answer().contains("Cam Green") && resp.answer().contains("59"), resp.answer());
         assertFalse(resp.answer().contains("Glenn Hughes"), resp.answer());
     }
+
+    @Test
+    void answersAllPrioritizedMatchCentreQuestionsDeterministicallyAndHandlesGroqFailure() {
+        String matchId = "audit-prioritized-questions";
+        // Innings 1: 44 + 1 + 5 = 50 -> target 51. Innings 2: 26 + 1 + 1 + 59 = 87 (> target 51)
+        // Let's seed a live chase in progress: inn1TopRuns = 120 -> target 121; inn2: 26 + 1 + 1 + 59 = 87/1 -> 34 needed!
+        seedControlledAuditMatch(matchId, 120, 26, 59);
+
+        List<String> questions = List.of(
+            "Who is currently dominating the match?",
+            "Who is the top batter?",
+            "Who is the best bowler?",
+            "What is the current run rate?",
+            "What is the required run rate?",
+            "How many runs are needed to win?",
+            "What is the current score?",
+            "How many wickets have fallen?",
+            "How many overs are completed?",
+            "What could be the key turning point?",
+            "Analyse the current batting performance."
+        );
+
+        for (String q : questions) {
+            AskResponseDto resp = ask(matchId, q);
+            assertTrue(resp.grounded(), "Expected grounded=true for: " + q + " -> " + resp.answer());
+            assertNotEquals(MatchQueryAiService.REFUSAL, resp.answer(), "Should not refuse: " + q);
+        }
+
+        // Verify specific numerical accuracy
+        AskResponseDto dom = ask(matchId, "Who is currently dominating the match?");
+        assertTrue(dom.answer().contains("BLZ") && dom.answer().contains("87/1"), dom.answer());
+
+        AskResponseDto rrr = ask(matchId, "What is the required run rate?");
+        assertTrue(rrr.answer().contains("40 runs needed") && rrr.answer().contains("BLZ"), rrr.answer());
+
+        AskResponseDto needed = ask(matchId, "How many runs are needed to win?");
+        assertTrue(needed.answer().contains("40") && needed.answer().contains("BLZ"), needed.answer());
+
+        AskResponseDto topBat = ask(matchId, "Who is the top batter?");
+        assertTrue(topBat.answer().contains("Rohan Sharma") && topBat.answer().contains("120"), topBat.answer());
+
+        // Simulate Groq API failure (returns Optional.empty()) -> SQL fallback must still answer dominance!
+        GroqAiService failingGroq = mock(GroqAiService.class);
+        when(failingGroq.isConfigured()).thenReturn(true);
+        when(failingGroq.askGrounded(anyString(), anyString())).thenReturn(java.util.Optional.empty());
+
+        MatchQueryAiService serviceWithFailingGroq = new MatchQueryAiService(
+            matchRepository, deliveryRepository, matchStatsService, predictionService, failingGroq, objectMapper
+        );
+        AskResponseDto fallbackResp = serviceWithFailingGroq.askMatch(matchId, "Who is currently dominating the match?");
+        assertTrue(fallbackResp.grounded());
+        assertFalse(fallbackResp.aiPowered(), "When Groq fails, aiPowered must be false (SQL Stat Engine fallback)");
+        assertTrue(fallbackResp.answer().contains("BLZ") && fallbackResp.answer().contains("87/1"), fallbackResp.answer());
+    }
+
+    @Test
+    void handlesZeroDeliveriesGracefullyWithoutFabrication() {
+        String matchId = "audit-empty-match";
+        deliveryRepository.deleteAll(deliveryRepository.findByMatchIdAndSeqGreaterThanOrderBySeqAsc(matchId, 0));
+        playerRepository.deleteAll(playerRepository.findByMatchIdOrderByTeamShortAscBattingOrderAsc(matchId));
+        matchRepository.findById(matchId).ifPresent(matchRepository::delete);
+
+        Match match = new Match();
+        match.setId(matchId);
+        match.setTitle("Alpha vs Beta");
+        match.setVenue("Test Ground");
+        match.setFormat("T20");
+        match.setOversLimit(20);
+        match.setTeamAName("Alpha");
+        match.setTeamAShort("ALP");
+        match.setTeamAColor("#00E676");
+        match.setTeamBName("Beta");
+        match.setTeamBShort("BET");
+        match.setTeamBColor("#38BDF8");
+        match.setStatus("LIVE");
+        match.setCycle(1);
+        match.setInnings(1);
+        match.setBattingTeam("ALP");
+        match.setBowlingTeam("BET");
+        match.setUpdatedAt(Instant.now());
+        matchRepository.saveAndFlush(match);
+
+        AskResponseDto dom = ask(matchId, "Who is currently dominating the match?");
+        assertTrue(dom.grounded());
+        assertTrue(dom.answer().contains("No deliveries have been bowled yet"), dom.answer());
+
+        AskResponseDto rrr = ask(matchId, "What is the required run rate?");
+        assertTrue(rrr.grounded());
+        assertTrue(rrr.answer().contains("not applicable"), rrr.answer());
+    }
 }

@@ -56,6 +56,38 @@ export function AskMatchPanel({ matchId, aiConfigured, compact = false }) {
     }
   };
 
+  const latestResponse = history.length > 0 ? history[history.length - 1] : null;
+  const badgeState = latestResponse
+    ? !latestResponse.grounded
+      ? {
+          label: 'Unavailable',
+          className: 'border-amber-400/35 bg-amber-400/10 text-amber-300',
+          icon: AlertCircle,
+        }
+      : latestResponse.aiPowered
+        ? {
+            label: 'Groq + DB Grounded',
+            className: 'border-cyan-400/35 bg-cyan-400/10 text-cyan-400',
+            icon: Database,
+          }
+        : {
+            label: 'SQL Stat Engine',
+            className: 'border-emerald-400/35 bg-emerald-400/10 text-emerald-300',
+            icon: Database,
+          }
+    : aiConfigured
+      ? {
+          label: 'Groq + DB Grounded',
+          className: 'border-cyan-400/35 bg-cyan-400/10 text-cyan-400',
+          icon: Database,
+        }
+      : {
+          label: 'SQL Stat Engine',
+          className: 'border-navy-700 bg-navy-800 text-slate-300',
+          icon: Database,
+        };
+  const BadgeIcon = badgeState.icon;
+
   return (
     <section className="panel-card flex flex-col overflow-hidden">
       {/* Header */}
@@ -74,14 +106,10 @@ export function AskMatchPanel({ matchId, aiConfigured, compact = false }) {
           </div>
         </div>
         <span
-          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-            aiConfigured
-              ? 'border-cyan-400/35 bg-cyan-400/10 text-cyan-400'
-              : 'border-navy-700 bg-navy-800 text-slate-300'
-          }`}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${badgeState.className}`}
         >
-          <Database className="h-3 w-3" />
-          {aiConfigured ? 'Groq + DB Grounded' : 'SQL Stat Engine'}
+          <BadgeIcon className="h-3 w-3" />
+          {badgeState.label}
         </span>
       </div>
 
@@ -145,7 +173,13 @@ export function AskMatchPanel({ matchId, aiConfigured, compact = false }) {
                 <div className="max-w-[92%] rounded-xl rounded-tl-sm bg-navy-900/95 border border-cyan-400/25 px-3.5 py-3 space-y-2">
                   <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-400">
                     <Bot className="h-3.5 w-3.5" />
-                    <span>{item.aiPowered ? 'Groq Match Analyst' : 'SQL Stat Engine'}</span>
+                    <span>
+                      {!item.grounded
+                        ? 'Unavailable'
+                        : item.aiPowered
+                          ? 'Groq Match Analyst'
+                          : 'SQL Stat Engine'}
+                    </span>
                   </div>
                   <p className="text-xs leading-relaxed text-slate-100 whitespace-pre-line">
                     {item.answer}
@@ -162,7 +196,12 @@ export function AskMatchPanel({ matchId, aiConfigured, compact = false }) {
                     )}
                     <span className="text-slate-600">•</span>
                     <span className="text-slate-400">
-                      Source: {item.aiPowered ? 'Groq LLM' : 'SQL Stat Engine (Fallback)'}
+                      Source:{' '}
+                      {!item.grounded
+                        ? 'Unavailable'
+                        : item.aiPowered
+                          ? 'Groq + DB Grounded'
+                          : 'SQL Stat Engine'}
                     </span>
                   </div>
                 </div>
