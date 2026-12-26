@@ -1,69 +1,229 @@
-import React, { useState } from 'react';
-import { Sparkles, Send, CheckCircle2, HelpCircle, AlertCircle } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Sparkles,
+  Send,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  Bot,
+  User,
+  Database,
+} from 'lucide-react';
 import { api, extractErrorMessage } from '../lib/api';
 
-const QUICK_QUESTIONS = [
-  'Who is the top scorer?',
-  'Who has the most wickets?',
-  'What is the current run rate?',
-  'How many extras have been conceded?',
+const SUGGESTED_QUESTIONS = [
+  'Who is currently dominating the match?',
+  'What is the required run rate?',
+  'How many runs are needed to win?',
+  'Analyse the current batting performance.',
+  'What could be the key turning point?',
 ];
 
-export function AskMatchPanel({ matchId }) {
+export function AskMatchPanel({ matchId, aiConfigured, compact = false }) {
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
+  const [pendingQuestion, setPendingQuestion] = useState(null);
   const [history, setHistory] = useState([]);
   const [error, setError] = useState(null);
+  const [lastFailedQuestion, setLastFailedQuestion] = useState(null);
+  const scrollRef = useRef(null);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [history.length, asking]);
 
   const submitQuestion = async (rawQuestion) => {
     const q = rawQuestion.trim();
     if (!q || asking) return;
+
     setAsking(true);
+    setPendingQuestion(q);
     setError(null);
+    setLastFailedQuestion(null);
+
     try {
       const { data } = await api.post(`/api/matches/${matchId}/ask`, { question: q });
-      setHistory((prev) => [data, ...prev].slice(0, 6));
+      setHistory((prev) => [...prev, data].slice(-12));
       setQuestion('');
     } catch (err) {
-      setError(extractErrorMessage(err, 'Unable to reach AI assistant.'));
+      setError(extractErrorMessage(err, 'Unable to reach AI Match Centre.'));
+      setLastFailedQuestion(q);
     } finally {
       setAsking(false);
+      setPendingQuestion(null);
     }
   };
 
   return (
-    <section className="panel-card overflow-hidden">
-      <div className="flex items-center justify-between border-b border-navy-700/70 px-4 py-3 sm:px-5">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-sky-400" />
-          <h2 className="font-display text-sm font-bold tracking-wide text-white uppercase">
-            Ask the Match AI
-          </h2>
+    <section className="panel-card flex flex-col overflow-hidden">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-navy-700/80 bg-navy-900/60 px-4 py-3 sm:px-5">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-400/15 border border-cyan-400/35 text-cyan-400">
+            <Sparkles className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="font-display text-sm font-bold tracking-wide text-white uppercase">
+              AI Match Centre
+            </h2>
+            <p className="text-[10px] text-slate-400">
+              Ask live tactical &amp; statistical questions grounded in match data
+            </p>
+          </div>
         </div>
-        <span className="rounded-full bg-sky-500/15 border border-sky-400/30 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
-          DB-Grounded
+        <span
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+            aiConfigured
+              ? 'border-cyan-400/35 bg-cyan-400/10 text-cyan-400'
+              : 'border-navy-700 bg-navy-800 text-slate-300'
+          }`}
+        >
+          <Database className="h-3 w-3" />
+          {aiConfigured ? 'Groq + DB Grounded' : 'SQL Stat Engine'}
         </span>
       </div>
 
-      <div className="p-4 sm:p-5 space-y-3">
-        <p className="text-xs text-slate-400">
-          Ask any live stat question. Answers are strictly grounded in PostgreSQL match records.
-        </p>
-
-        {/* Suggested prompts */}
-        <div className="flex flex-wrap gap-1.5">
-          {QUICK_QUESTIONS.map((q) => (
-            <button
-              key={q}
-              onClick={() => submitQuestion(q)}
-              disabled={asking}
-              className="rounded-full border border-navy-700 bg-navy-900/80 px-2.5 py-1 text-[11px] text-slate-300 hover:border-sky-400/50 hover:text-sky-200 transition disabled:opacity-50"
-            >
-              {q}
-            </button>
-          ))}
+      <div className="p-4 sm:p-5 flex flex-col gap-4">
+        {/* Suggested Cricket Questions */}
+        <div>
+          <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Suggested Questions
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {SUGGESTED_QUESTIONS.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => submitQuestion(q)}
+                disabled={asking}
+                className="rounded-lg border border-navy-700 bg-navy-900/80 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:border-cyan-400/50 hover:text-cyan-300 hover:bg-navy-800 transition disabled:opacity-50 text-left"
+              >
+                {q}
+              </button>
+            ))}
+          </div>
         </div>
 
+        {/* Conversation History */}
+        <div
+          ref={scrollRef}
+          aria-live="polite"
+          aria-label="AI Match Centre conversation"
+          className={`rounded-xl border border-navy-700/70 bg-navy-950/60 p-3.5 space-y-3 overflow-y-auto ${
+            compact ? 'min-h-[180px] max-h-[300px]' : 'min-h-[260px] max-h-[440px]'
+          }`}
+        >
+          {history.length === 0 && !asking && !error && (
+            <div className="flex flex-col items-center justify-center py-8 text-center">
+              <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-400/10 border border-cyan-400/25 text-cyan-400">
+                <Bot className="h-5 w-5" />
+              </div>
+              <p className="text-xs font-semibold text-slate-200">
+                Ready for live match analysis
+              </p>
+              <p className="mt-1 max-w-sm text-[11px] text-slate-400">
+                Select a suggested prompt above or ask your own question below. Every answer is
+                verified against live PostgreSQL match records.
+              </p>
+            </div>
+          )}
+
+          {history.map((item, idx) => (
+            <div key={`${item.timestamp}-${idx}`} className="space-y-2.5 animate-ball-in">
+              {/* User Bubble */}
+              <div className="flex justify-end">
+                <div className="flex items-start gap-2 max-w-[85%] rounded-xl rounded-tr-sm bg-navy-800 border border-navy-700 px-3.5 py-2.5 text-xs text-white">
+                  <span className="leading-relaxed">{item.question}</span>
+                  <User className="h-3.5 w-3.5 text-live shrink-0 mt-0.5" />
+                </div>
+              </div>
+
+              {/* AI Bubble */}
+              <div className="flex justify-start">
+                <div className="max-w-[92%] rounded-xl rounded-tl-sm bg-navy-900/95 border border-cyan-400/25 px-3.5 py-3 space-y-2">
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+                    <Bot className="h-3.5 w-3.5" />
+                    <span>{item.aiPowered ? 'Groq Match Analyst' : 'SQL Stat Engine'}</span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-100 whitespace-pre-line">
+                    {item.answer}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10px] border-t border-navy-800">
+                    {item.grounded ? (
+                      <span className="inline-flex items-center gap-1 text-live font-semibold">
+                        <CheckCircle2 className="h-3 w-3" /> Grounded in DB
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-amber-400 font-semibold">
+                        <AlertCircle className="h-3 w-3" /> Not in match records
+                      </span>
+                    )}
+                    <span className="text-slate-600">•</span>
+                    <span className="text-slate-400">
+                      Source: {item.aiPowered ? 'Groq LLM' : 'SQL Stat Engine (Fallback)'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+
+          {/* Typing / Loading State */}
+          {asking && pendingQuestion && (
+            <div className="space-y-2.5 animate-ball-in">
+              <div className="flex justify-end">
+                <div className="flex items-start gap-2 max-w-[85%] rounded-xl rounded-tr-sm bg-navy-800 border border-navy-700 px-3.5 py-2.5 text-xs text-white">
+                  <span>{pendingQuestion}</span>
+                  <User className="h-3.5 w-3.5 text-live shrink-0 mt-0.5" />
+                </div>
+              </div>
+              <div className="flex justify-start">
+                <div className="rounded-xl rounded-tl-sm bg-navy-900/95 border border-cyan-400/25 px-4 py-3 flex items-center gap-2 text-xs text-cyan-300">
+                  <Bot className="h-3.5 w-3.5 shrink-0" />
+                  <span>Analyzing live match telemetry</span>
+                  <span className="inline-flex gap-1 ml-1">
+                    <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-bounce" />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-bounce"
+                      style={{ animationDelay: '150ms' }}
+                    />
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-bounce"
+                      style={{ animationDelay: '300ms' }}
+                    />
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Error & Retry State */}
+        {error && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+            {lastFailedQuestion && (
+              <button
+                type="button"
+                onClick={() => submitQuestion(lastFailedQuestion)}
+                disabled={asking}
+                className="inline-flex items-center gap-1 rounded-lg bg-red-500/20 border border-red-500/40 px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-500/30 transition"
+              >
+                <RefreshCw className="h-3 w-3" /> Retry
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Input Form */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -77,57 +237,18 @@ export function AskMatchPanel({ matchId }) {
             onChange={(e) => setQuestion(e.target.value)}
             maxLength={300}
             aria-label="Ask a question about the match"
-            placeholder="e.g. Who is the top scorer?"
-            className="flex-1 rounded-xl border border-navy-700 bg-navy-950/90 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-400/60 focus:outline-none transition"
+            placeholder="Ask about run rates, top batters, wickets, or match momentum..."
+            className="flex-1 min-w-0 rounded-xl border border-navy-700 bg-navy-950/90 px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-400/70 focus:outline-none transition"
           />
           <button
             type="submit"
             disabled={asking || !question.trim()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-bold text-navy-950 hover:bg-sky-400 transition disabled:opacity-40"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-cyan-400 px-4 text-xs font-bold text-navy-950 hover:bg-cyan-300 active:scale-[0.98] transition disabled:opacity-40 shrink-0"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            {asking ? '...' : 'Ask'}
+            <span>{asking ? 'Asking' : 'Ask AI'}</span>
           </button>
         </form>
-
-        {error && (
-          <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {history.length > 0 && (
-          <div className="space-y-2.5 pt-1 max-h-[260px] overflow-y-auto pr-1">
-            {history.map((item, idx) => (
-              <div
-                key={`${item.timestamp}-${idx}`}
-                className="rounded-xl border border-navy-700/70 bg-navy-900/70 p-3 space-y-1.5 animate-ball-in"
-              >
-                <p className="text-[11px] font-semibold text-sky-300 flex items-center gap-1.5">
-                  <HelpCircle className="h-3.5 w-3.5 shrink-0" />
-                  {item.question}
-                </p>
-                <p className="text-xs leading-relaxed text-slate-100">{item.answer}</p>
-                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10px]">
-                  {item.grounded ? (
-                    <span className="inline-flex items-center gap-1 text-live font-medium">
-                      <CheckCircle2 className="h-3 w-3" /> Grounded in DB
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-amber-400 font-medium">
-                      <AlertCircle className="h-3 w-3" /> Not in match records
-                    </span>
-                  )}
-                  <span className="text-slate-500">•</span>
-                  <span className="text-slate-400">
-                    {item.aiPowered ? 'Groq AI' : 'SQL Stat Engine'}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
     </section>
   );

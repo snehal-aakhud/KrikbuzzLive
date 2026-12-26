@@ -172,7 +172,7 @@ KrikbuzzLive/
 │   └── pom.xml
 ├── frontend/
 │   ├── src/
-│   │   ├── components/      # LiveScoreboard, CommentaryFeed, ScorecardPanel, PredictionPanel, LeaderboardPanel, FanChatPanel, AskMatchPanel, Navbar, AuthModal, StatusBadge, EmptyState
+│   │   ├── components/      # LiveScoreboard, CommentaryFeed, ScorecardPanel, PredictionPanel, LeaderboardPanel, FanChatPanel, AskMatchPanel, Navbar, AuthModal, StatusBadge, EmptyState, Toast
 │   │   ├── context/         # AuthContext.jsx
 │   │   ├── hooks/           # useMatchStream.js (hydration + WS reconnect/replay)
 │   │   ├── lib/             # api.js (Axios + JWT interceptor + WS URL normalizer)
@@ -348,7 +348,7 @@ Frontend starts on `http://localhost:5173` (Vite proxies `/api` and `/ws` to `ht
 
 ### Automated Backend Tests (`mvn clean test`)
 Executed against H2 in PostgreSQL compatibility mode (`test` profile):
-- **Total Tests**: **39 passed, 0 failed, 0 errors, 0 skipped** (Total time: 55.989 s)
+- **Total Tests**: **39 passed, 0 failed, 0 errors, 0 skipped** (Total time: 39.303 s)
 - Breakdown by suite:
   - `AskTheMatchAuditIntegrationTest`: 5 passed
   - `GroqAiServiceTest`: 4 passed
@@ -358,20 +358,17 @@ Executed against H2 in PostgreSQL compatibility mode (`test` profile):
   - `MatchSimulationSchedulerTest`: 6 passed
   - `MemorySafetyUnitTest`: 3 passed
   - `PredictionScoringUnitTest`: 2 passed
-  - `WebSocketConcurrencyTest`: 1 passed (50/50 WS clients received `seq` #13..#17 in 106 ms; 0 gaps, 0 duplicates, 0 out-of-order)
+  - `WebSocketConcurrencyTest`: 1 passed (50/50 WS clients received `seq` #13..#17 in 81 ms; 0 gaps, 0 duplicates, 0 out-of-order)
 
 ### Frontend Production Build (`npm run build`)
-- `vite build` succeeded in **10.89 s** (`1658 modules transformed`, `dist/index.html` 0.85 kB, CSS 27.35 kB, JS 301.43 kB).
+- `vite build` succeeded in **7.77 s** (`1659 modules transformed`, `dist/index.html` 0.89 kB, CSS 32.20 kB, JS 322.99 kB).
 
-### Public Production Verification (24 Dec 2026)
+### Public Production Verification (26 Dec 2026)
 - `GET https://krikbuzzlive-uc2s.onrender.com/api/health` → **HTTP 200** (`status: "UP"`, `database: "UP"`, `simulatorRunning: true`, `aiConfigured: true`)
-- `GET https://krikbuzzlive-uc2s.onrender.com/api/matches` → **HTTP 200** (`id: "demo"`, `status: "LIVE"`, `cycle: 71`, `lastSeq: 17490`)
-- `GET https://krikbuzzlive-uc2s.onrender.com/api/matches/demo` → **HTTP 200** (complete batting/bowling scorecard and recent balls)
-- `GET https://krikbuzzlive-uc2s.onrender.com/api/matches/demo/balls?since=17485` → **HTTP 200** (ordered catch-up deliveries)
+- `GET https://krikbuzzlive-uc2s.onrender.com/api/matches` → **HTTP 200** (`id: "demo"`, `status: "LIVE"`, `cycle: 328`, `innings: 2`, `overs: "8.3"`, `lastSeq: 80650`)
 - `GET https://krikbuzzlive-uc2s.onrender.com/api/matches/demo/leaderboard` → **HTTP 200** (3 ranked fans)
 - `GET https://krikbuzzlive-uc2s.onrender.com/api/matches/demo/chat?limit=5` → **HTTP 200** (persisted fan messages)
 - `POST https://krikbuzzlive-uc2s.onrender.com/api/matches/demo/ask` → **HTTP 200** (`grounded: true`, SQL-verified answer returned)
-- `WSS wss://krikbuzzlive-uc2s.onrender.com/ws?matchId=demo&since=17488` → Connected in **668 ms**, replayed `seq` 17489–17657 (`replayed: true`), responded `pong` to `ping`, and streamed live deliveries (`seq` 17658, 17660 with `replayed: false`) at ~3 s intervals.
 - `GET https://krikbuzz-live-rouge.vercel.app` → **HTTP 200 OK**
 
 ---

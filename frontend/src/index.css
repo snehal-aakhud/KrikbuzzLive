@@ -5,14 +5,16 @@
 @layer base {
   html {
     scroll-behavior: smooth;
+    color-scheme: dark;
   }
 
   body {
-    background-color: #050a14;
+    background-color: #060913;
     background-image:
-      radial-gradient(ellipse 80% 50% at 50% -10%, rgba(0, 230, 118, 0.08), transparent),
-      radial-gradient(ellipse 60% 40% at 95% 15%, rgba(56, 189, 248, 0.06), transparent);
+      radial-gradient(ellipse 75% 45% at 50% -15%, rgba(163, 255, 18, 0.055), transparent),
+      radial-gradient(ellipse 55% 35% at 95% 5%, rgba(34, 211, 238, 0.05), transparent);
     min-height: 100vh;
+    overflow-x: hidden;
   }
 }
 
@@ -20,30 +22,47 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom sleek dark scrollbar */
+/* Sleek dark scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #070e1c;
+  background: #080d19;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e3156;
+  background: #22304d;
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #2b4578;
+  background: #314670;
 }
 
 .panel-card {
-  @apply bg-navy-850/95 border border-navy-700/70 rounded-2xl shadow-xl shadow-black/25 backdrop-blur-sm;
+  @apply bg-navy-850/95 border border-navy-700/75 rounded-xl shadow-lg shadow-black/30;
+}
+
+.broadcast-surface {
+  @apply bg-navy-900/90 border border-navy-700/75 rounded-xl shadow-xl shadow-black/40 backdrop-blur-md;
 }
 
 :focus-visible {
-  outline: 2px solid #00e676;
+  outline: 2px solid #a3ff12;
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

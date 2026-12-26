@@ -67,15 +67,17 @@ flowchart TD
     App --> Signup["/signup -> SignupPage"]
 
     Dash --> Stream["useMatchStream(matchId)<br/>Hydrate REST + WS /ws"]
-    Dash --> Nav["Navbar (WS badge, AI badge, Admin Bowl Ball)"]
-    Dash --> Board["LiveScoreboard (Score, CRR/RRR, Over pills)"]
+    Dash --> Nav["Navbar (Nav tabs, Mobile drawer, WS/AI badges, Admin Bowl Ball)"]
+    Dash --> Board["LiveScoreboard (Score, CRR/RRR, Target, Over pills)"]
+    Dash --> Tabs["Match Tabs (Overview, Scorecard, Ball-by-ball, Predictions, AI, Chat)"]
     Dash --> Feed["CommentaryFeed (Ball-by-ball + AI badge)"]
-    Dash --> Ask["AskMatchPanel (POST /ask)"]
+    Dash --> Ask["AskMatchPanel (AI Match Centre • POST /ask)"]
     Dash --> Card["ScorecardPanel (Batting & Bowling tables)"]
     Dash --> Predict["PredictionPanel (0-5, 6-10, 11+)"]
-    Dash --> LB["LeaderboardPanel (Ranked fans)"]
+    Dash --> LB["LeaderboardPanel (Top-3 Podium + Ranked fans)"]
     Dash --> Chat["FanChatPanel (Moderated live chat)"]
     Dash --> Modal["AuthModal (Login / Signup)"]
+    Dash --> Toast["Toast (Prediction & Over notifications)"]
 ```
 
 ---

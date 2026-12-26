@@ -4,11 +4,11 @@ import { api, extractErrorMessage } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { EmptyState } from './EmptyState';
 
-export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
+export function FanChatPanel({ matchId, messages = [], onMessageSent, heightClass = 'h-[430px]' }) {
   const { isAuthenticated, user, openAuthModal } = useAuth();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState(null); // { type: 'moderation' | 'error', text }
+  const [notice, setNotice] = useState(null);
   const bottomRef = useRef(null);
 
   useEffect(() => {
@@ -56,20 +56,25 @@ export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
   };
 
   return (
-    <section className="panel-card flex flex-col overflow-hidden h-[420px]">
-      <div className="flex items-center justify-between border-b border-navy-700/70 px-4 py-3 sm:px-5 shrink-0">
+    <section className={`panel-card flex flex-col overflow-hidden ${heightClass}`}>
+      <div className="flex items-center justify-between border-b border-navy-700/80 bg-navy-900/60 px-4 py-3 sm:px-5 shrink-0">
         <div className="flex items-center gap-2">
           <MessagesSquare className="h-4 w-4 text-live" />
           <h2 className="font-display text-sm font-bold tracking-wide text-white uppercase">
             Live Fan Chat
           </h2>
         </div>
-        <span className="text-[10px] font-medium text-slate-400">
+        <span className="text-[10px] font-semibold text-slate-400">
           AI Moderated • 5/10s
         </span>
       </div>
 
-      <div role="log" aria-live="polite" aria-label="Live fan chat messages" className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+      <div
+        role="log"
+        aria-live="polite"
+        aria-label="Live fan chat messages"
+        className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5"
+      >
         {messages.length === 0 ? (
           <EmptyState
             icon={MessagesSquare}
@@ -82,22 +87,22 @@ export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
             return (
               <div
                 key={m.id}
-                className={`rounded-xl px-3 py-2 text-xs animate-ball-in ${
+                className={`rounded-xl px-3.5 py-2.5 text-xs animate-ball-in ${
                   isMe
-                    ? 'bg-live/12 border border-live/25 ml-6'
-                    : 'bg-navy-900/80 border border-navy-700/60 mr-6'
+                    ? 'bg-live/10 border border-live/30 ml-6'
+                    : 'bg-navy-900/85 border border-navy-700/70 mr-6'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 mb-0.5">
-                  <span className={`font-semibold ${isMe ? 'text-live' : 'text-sky-300'}`}>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className={`font-semibold ${isMe ? 'text-live' : 'text-cyan-400'}`}>
                     {m.userName}
                     {m.userRole === 'ADMIN' && (
-                      <span className="ml-1 rounded bg-amber-500/20 px-1 py-0.2 text-[9px] text-amber-300">
+                      <span className="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
                         ADMIN
                       </span>
                     )}
                   </span>
-                  <span className="text-[10px] text-slate-500 tabular-nums">
+                  <span className="font-mono text-[10px] text-slate-500 tabular-nums">
                     {m.createdAt
                       ? new Date(m.createdAt).toLocaleTimeString([], {
                           hour: '2-digit',
@@ -106,7 +111,7 @@ export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
                       : ''}
                   </span>
                 </div>
-                <p className="text-slate-200 leading-relaxed break-words">{m.message}</p>
+                <p className="text-slate-100 leading-relaxed break-words">{m.message}</p>
               </div>
             );
           })
@@ -117,7 +122,7 @@ export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
       {notice && (
         <div
           role="alert"
-          className={`mx-3 mb-2 flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] shrink-0 ${
+          className={`mx-3 mb-2 flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px] shrink-0 ${
             notice.type === 'moderation'
               ? 'border-red-500/40 bg-red-500/10 text-red-300'
               : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
@@ -134,7 +139,7 @@ export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
 
       <form
         onSubmit={handleSubmit}
-        className="border-t border-navy-700/70 bg-navy-900/70 p-3 flex items-center gap-2 shrink-0"
+        className="border-t border-navy-700/80 bg-navy-900/75 p-3 flex items-center gap-2 shrink-0"
       >
         <input
           type="text"
@@ -143,13 +148,13 @@ export function FanChatPanel({ matchId, messages = [], onMessageSent }) {
           maxLength={500}
           aria-label="Fan chat message"
           placeholder={isAuthenticated ? 'Drop your reaction...' : 'Log in to join fan chat'}
-          className="flex-1 rounded-xl border border-navy-700 bg-navy-950/90 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-live/60 focus:outline-none transition"
+          className="flex-1 min-w-0 rounded-xl border border-navy-700 bg-navy-950/90 px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:border-live/60 focus:outline-none transition"
         />
         <button
           type="submit"
           aria-label="Send chat message"
           disabled={sending || (isAuthenticated && !text.trim())}
-          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-live text-navy-950 hover:bg-live-dim transition disabled:opacity-40"
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-live text-navy-950 hover:bg-live-dim active:scale-[0.97] transition disabled:opacity-40"
         >
           <Send className="h-4 w-4" aria-hidden="true" />
         </button>
